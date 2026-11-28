@@ -49,7 +49,7 @@ class GatewayTest extends munit.FunSuite {
   }
 
   test("unquote strips matching shell quotes only") {
-    assertEquals(unquote("\"lu2026-7-155\""), "lu2026-7-155")
+    assertEquals(unquote("\"my-account-1\""), "my-account-1")
     assertEquals(unquote("'x'"), "x")
     assertEquals(unquote(" 8099 "), "8099")
     assertEquals(unquote("\"half"), "\"half")

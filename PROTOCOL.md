@@ -1,8 +1,8 @@
 # modlypass worker protocol
 
-**Status: draft, protocol version 1.** Not implemented yet.
-
-> **TODO:** Björn to review this draft. Comments from colleagues are welcome but not expected.
+**Status: protocol version 1, reviewed 2026-11-28.** The messages are implemented and tested in
+[`common/src/Protocol.scala`](common/src/Protocol.scala); the WebSocket transport is not
+implemented yet (iteration 2 in [`PRD.md`](PRD.md)). Comments from colleagues are welcome.
 
 This is how a **worker** (running in a batch job on an HPC GPU node, next to the model server)
 talks to the **gateway** (where students' coding agents connect). The worker opens the
@@ -13,6 +13,30 @@ and the GPU nodes need no open ports.
 coding agent ──HTTPS──▶ gateway ◀──WebSocket (wss)── worker ──HTTP──▶ model server (Ollama, vLLM)
   (student)                         opened by the worker     loopback on the GPU node
 ```
+
+## Relation to client APIs
+
+The protocol is a **transport envelope** around the HTTP requests that coding agents send to an
+OpenAI-compatible API. It does not interpret them: the gateway puts the client's method, path
+and JSON body in a `request`, the worker sends them unchanged to the model server, and the
+model server's reply comes back unchanged as `start` (status and content type), `chunk`s (the
+body, for streaming the server-sent-event lines) and `end`.
+
+| Client sends to the gateway | Protocol message | Worker sends to the model server |
+|---|---|---|
+| `POST /modlypass/v1/chat/completions` + JSON body | `request {method, path: "/v1/chat/completions", body}` | `POST /v1/chat/completions` + the same body |
+
+| Model server answers the worker | Protocol messages | Gateway answers the client |
+|---|---|---|
+| status line and `Content-Type` | `start {status, contentType}` | the same status and `Content-Type` |
+| each piece of the body, e.g. `data: {...}\n\n` | `chunk {data}` | the same piece, flushed at once |
+| end of body | `end` | end of body |
+
+The pilot uses OpenAI **Chat Completions** with OpenCode as the reference client. Because the
+envelope does not depend on the API, other client APIs (Anthropic Messages for Claude Code,
+OpenAI Responses for Codex) need no protocol change, only gateway support and a model server
+that serves them. Why we chose this, and links to the API documentation: `Design: clientApi` in
+[`PRD.md`](PRD.md).
 
 ## Transport
 
@@ -250,7 +274,8 @@ keep working together.
 
 ## Scala data model
 
-Both sides share one source file, `protocol/Protocol.scala`, with one enum per direction so that
+Both sides share one source file, [`common/src/Protocol.scala`](common/src/Protocol.scala)
+(included by the worker and gateway projects with `//> using file ../common/src`), with one enum per direction so that
 the compiler stops a side from sending the other side's messages. Wire names are given
 explicitly with `@key`, so renaming a Scala case cannot change the protocol. Defaults in the
 Scala code are exactly the defaults in the tables above, and the enums are configured to write

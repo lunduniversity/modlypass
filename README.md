@@ -3,8 +3,9 @@
 OpenAI-compatible gateway to coding models on shared GPUs, with per-user keys and fair-share budgets.
 
 > **Status: early pilot.** A minimal viable gateway (MVG) works end to end: a terminal chat client,
-> the gateway and an Ollama worker on an HPC GPU node, connected by SSH tunnels, with streaming. No
-> API keys or multi-user features yet. This README is the design overview; requirements are in
+> the gateway and an Ollama worker on an HPC GPU node, connected by SSH tunnels, with streaming.
+> Next: OpenCode through the same chain, then the worker connecting out to the gateway
+> ([`PROTOCOL.md`](PROTOCOL.md)). No API keys or multi-user features yet. This README is the design overview; requirements are in
 > [`PRD.md`](PRD.md). modlypass is a pilot at Lund University and **not** an official university
 > service.
 
@@ -22,11 +23,11 @@ fairly shared, budgeted and accounted for.
 
 ```
  student laptop                gateway host (department server)          HPC centre
- ┌──────────────┐  HTTPS       ┌───────────────────────────────┐  SSH    ┌────────────────────────┐
- │ OpenCode     │ ───────────► │ nginx (TLS)                   │ tunnel  │ GPU node (Slurm job)   │
- │ apiKey=…     │  /v1/chat/…  │   └─► modlypass               │ ──────► │  Ollama or vLLM        │
- └──────────────┘  streaming   │        keys, queue, budgets,  │         │  qwen3-coder:30b       │
-                               │        usage log, tunnel mgr  │         │  listens on localhost  │
+ ┌──────────────┐  HTTPS       ┌───────────────────────────────┐  wss    ┌────────────────────────┐
+ │ OpenCode     │ ───────────► │ nginx (TLS)                   │ ◄────── │ GPU node (Slurm job)   │
+ │ apiKey=…     │  /v1/chat/…  │   └─► modlypass               │ opened  │  worker                │
+ └──────────────┘  streaming   │        keys, queue, budgets,  │ by the  │  Ollama or vLLM        │
+                               │        usage log, workers     │ worker  │  qwen3-coder:30b       │
                                └───────────────────────────────┘         └────────────────────────┘
 ```
 
@@ -34,9 +35,11 @@ fairly shared, budgeted and accounted for.
    a ready-to-paste `opencode.json` snippet.
 2. The student's OpenCode sends OpenAI-compatible requests (`/v1/chat/completions`, streaming, tool
    calls) to modlypass with `Authorization: Bearer <key>`.
-3. modlypass checks the key and the student's budget, queues the request fairly, and relays it
-   through an SSH tunnel to the model server running as a job on an HPC GPU node. The streamed reply
-   is passed back unchanged.
+3. modlypass checks the key and the student's budget, queues the request fairly, and hands it to a
+   worker. The worker runs in a job on an HPC GPU node next to the model server, and has connected
+   out to modlypass over WebSocket ([`PROTOCOL.md`](PROTOCOL.md)). It passes the request to the
+   model server, and the streamed reply comes back unchanged. (Iterations 0 and 1 use an SSH tunnel
+   from the gateway host instead.)
 4. When the request finishes, modlypass records who, when, GPU time and token counts. It never stores
    prompts or code.
 
@@ -73,8 +76,8 @@ These are the decisions so far. They will be refined in `PRD.md`.
 ### Availability
 
 - The model server runs as **chained Slurm jobs** during set service hours, so the GPU does not
-  burn allocation at night. A job writes its node name and port to a file; modlypass reads it and
-  moves the tunnel when the job changes.
+  burn allocation at night. The worker in each job connects to modlypass when it starts, so
+  modlypass always knows which GPUs are up, without any login at the HPC centre.
 - **Extra capacity during scheduled labs**: a second GPU job, ideally under a Slurm reservation.
   modlypass spreads requests over the available backends.
 - **Honest unavailability.** When no model server is up, modlypass answers with a clear message
@@ -96,8 +99,11 @@ See [Security and privacy policy](#security-and-privacy-policy) below.
 
 ### Implementation
 
-- **Scala 3 on the JVM, JDK only where possible**: the built-in HTTP server and `HttpClient` with
-  virtual threads are enough for a streaming relay. No web framework unless one earns its place.
+- **Scala 3 on the JVM, few dependencies**: the JDK's built-in HTTP server and `HttpClient` with
+  virtual threads in the first iterations; Jetty 12 when the gateway also accepts the workers'
+  WebSocket connections (reasons in `Design: serverLib` in [`PRD.md`](PRD.md)). No web framework.
+- **Clients speak OpenAI Chat Completions** in the pilot, with OpenCode as the reference client;
+  other client APIs can be added later (`Design: clientApi`).
 - Storage starts simple: an append-only usage log and a small users file, loaded into memory at
   startup. A database only when needed.
 - Lessons carried over from [modly](https://github.com/bjornregnell/modly): health checks that
@@ -120,8 +126,8 @@ will be refined together with the centre.
 
 | Stage | Who can use the model | How it is enforced |
 |---|---|---|
-| Iteration 0 (feasibility) | Only the teacher, on the gateway host | **Loopback-only relay** (below) |
-| Iteration 1 and later | Holders of a valid personal API key | Key check on every request, HTTPS |
+| Iterations 0 to 2 | Only the teacher: on the gateway host, or from their own laptop through an SSH tunnel to it | **Loopback-only relay** (below) |
+| Iteration 3 and later | Holders of a valid personal API key | Key check on every request, HTTPS |
 
 **Loopback-only relay.** Loopback is the address a computer uses to talk to itself (`127.0.0.1`
 or `::1`, also called `localhost`). Loopback traffic never leaves the machine, so a request that
@@ -136,11 +142,13 @@ and abused. An open relay would let strangers spend the HPC allocation, break th
 rules, and make performance measurements meaningless.
 
 The same principle applies at the HPC centre: the model server on the GPU node listens only on
-`localhost`, so other cluster users cannot reach it. The gateway reaches it through an SSH tunnel,
-which makes requests appear to come from loopback on the node. SSH login is therefore the access
-control on that side.
+`localhost`, so other cluster users cannot reach it. In iterations 0 and 1 the gateway reaches it
+through an SSH tunnel, which makes requests appear to come from loopback on the node, so SSH
+login is the access control on that side. From iteration 2 a worker next to the model server
+connects out to the gateway instead, over TLS and with a secret worker token
+([`PROTOCOL.md`](PROTOCOL.md)).
 
-**API keys** (from iteration 1). Every request must carry a personal key in the `Authorization`
+**API keys** (from iteration 3). Every request must carry a personal key in the `Authorization`
 header; requests without a valid key get `401`. Only a hash of each key is stored. Keys can be
 revoked and reissued at any time. Keys never travel over plain HTTP: clients connect through HTTPS
 or an SSH tunnel.
@@ -164,7 +172,9 @@ or an SSH tunnel.
 
 - The public surface is the gateway's HTTPS endpoint: an info page, a health check that reveals no
   internal details, and the OpenAI-compatible API behind key checks.
-- The connection from the gateway to the HPC centre is an outgoing SSH tunnel. Nothing at the HPC
+- The connection between the gateway and the HPC centre is always opened from one side to the
+  other, never from the internet into the HPC centre: first an SSH tunnel from the gateway host,
+  from iteration 2 a WebSocket connection from the worker to the gateway. Nothing at the HPC
   centre is exposed to the internet.
 
 ### Reporting a security problem
@@ -182,20 +192,24 @@ this repository, not in a public issue.
 
 ## Try it: the minimal viable gateway (MVG)
 
-Three separate [scala-cli](https://scala-cli.virtuslab.org/) projects (Scala 3.10.1, JVM 21), each
-with munit tests (`scala-cli test <dir>`):
+Separate [scala-cli](https://scala-cli.virtuslab.org/) projects (Scala 3.10.1, JVM 21), each with
+munit tests:
 
 | Directory | Runs on | What it does | Dependencies |
 |---|---|---|---|
-| `worker/` | HPC GPU node | Starts Ollama, checks the GPU, the port and the model, loads the model, reports how much of it is on the GPU, writes node and port to `~/.local/state/modlypass/worker.properties`, and prints the SSH tunnel command for the gateway host | os-lib, ujson |
-| `gateway/` | gateway host | Streams `/modlypass/v1/*` to an OpenAI-compatible backend; `/modlypass/health` probes the backend; one metadata log line per request; loopback-only | JDK only |
+| `worker/` | HPC GPU node | Starts Ollama, checks the GPU, the port and the model, loads the model, reports how much of it is on the GPU, writes node and port to `~/.local/state/modlypass/worker.properties`, and prints the SSH tunnel command for the gateway host | os-lib, upickle, `common/` |
+| `gateway/` | gateway host | Streams `/modlypass/v1/*` to an OpenAI-compatible backend; `/modlypass/health` probes the backend; one metadata log line per request; loopback-only | JDK, upickle, `common/` |
 | `client/` | your machine | Dumb terminal chat: reads prompts from stdin, keeps the conversation, prints the streamed reply and the time to first token (`/reset`, `/quit`) | ujson |
+| `common/` | (shared) | Code used by more than one project, included with `//> using file ../common/src`. So far: the worker protocol messages of [`PROTOCOL.md`](PROTOCOL.md) with tests | upickle |
+
+`scala build.sc` in the repository root checks that Java 21+ and scala-cli are installed, then
+compiles and tests all projects and prints a summary (`scala build.sc -- worker client` for some).
 
 Settings live in `~/.config/modlypass/settings.conf` (`KEY=value` lines), shared by all parts:
 
 ```
 ACCOUNTNAME=<slurm-account>   # worker/start-interactive.sh (see: projinfo)
-PARTITION=gpua100i            # optional, default gpua40
+PARTITION=gpua40              # optional, default gpua40
 PORT=8099                     # gateway port (default 8099)
 BACKEND=http://127.0.0.1:11500  # gateway backend: the local end of the tunnel to the worker
 ```
@@ -229,25 +243,22 @@ project ICCIS (Interactive Code Generation for Students at LTH).
 
 ## Roadmap
 
-- [x] Start [`PRD.md`](PRD.md) in reqT-lang: stakeholders, goals, releases (iteration 0, iteration
-      1, course pilot), features, tests and risks.
-- [x] MVG: worker, gateway and dumb chat client; round trip from a laptop through the gateway to a
-      model on an HPC GPU node, with streaming (2026-11-27).
-- [ ] Iteration 0: rest of the feasibility test (see `PRD.md`), including OpenCode as the client.
-- [x] Manual end-to-end test: model on an HPC GPU node, SSH tunnel, dumb client.
-- [ ] Same test with OpenCode (tool calls through the relay).
-- [x] Draft [`PROTOCOL.md`](PROTOCOL.md): the worker connects out from the HPC centre to the
-      gateway (suggested by LUNARC), JSON over WebSocket.
-- [ ] Review `PROTOCOL.md` (Björn; colleagues welcome to comment).
-- [ ] Worker connection: shared protocol code, Jetty 12 in the gateway, worker tokens.
-- [ ] Slurm job script that starts the model server and the worker, plus job chaining
-      (interactive start script and info file done).
-- [ ] Gateway v1: key check and per-student concurrency limit (streaming relay, `/health` and the
-      metadata log are done).
-- [ ] Admin command: create keys from a course list and write the student messages.
-- [ ] Budgets in GPU-seconds and `GET /me`.
-- [ ] Measure Ollama against vLLM under classroom load.
-- [ ] Getting-started page for students.
+The iterations and their features are in [`PRD.md`](PRD.md); this is the short version.
+
+- [x] [`PRD.md`](PRD.md) in reqT-lang: goals, design decisions, iterations, features, tests, risks.
+- [x] **Iteration 0, minimal viable gateway** (2026-11-27): dumb chat client on a laptop → gateway
+      → model on an HPC GPU node, with streaming, over SSH tunnels.
+- [ ] **Iteration 1, one user with OpenCode:** OpenCode (and Pi) on the teacher's laptop doing
+      real coding work with tool calls through the gateway; metadata log file; info page;
+      baseline measurements with long prompts; vLLM trial when available.
+  - [x] `scala build.sc` and shared code in `common/`.
+- [ ] **Iteration 2, the worker connects out:** [`PROTOCOL.md`](PROTOCOL.md) (reviewed; messages
+      implemented and tested), WebSocket transport, Jetty 12 in the gateway, worker tokens, HTTPS
+      through the department's nginx, Slurm job script.
+- [ ] **Iteration 3, several users:** API keys, admin command, one request at a time per key, fair
+      queue, usage per key; two OpenCode clients at once.
+- [ ] **Course pilot:** GPU-second budgets, `GET /me`, student messages, offline message, several
+      workers with sticky routing, getting-started page.
 - [ ] Pilot report after the course: GPU-hours per student, peak load, queue waits, feedback.
 
 ## License

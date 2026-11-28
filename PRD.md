@@ -1,10 +1,12 @@
 # modlypass requirements
 
 This is the requirements document for modlypass, written in [reqT-lang](https://github.com/reqT/reqT-lang),
-a parseable markdown subset. The design overview and rationale are in [README.md](README.md).
+a parseable markdown subset. The design overview is in [README.md](README.md) and the worker
+protocol in [PROTOCOL.md](PROTOCOL.md).
 
-Work is planned in iterations. Iteration 0 is a bare-bones feasibility test that can be done before
-LUNARC has answered our policy and access questions. Iteration 1 starts when those answers are in.
+Work is planned in small iterations, each ending with something that works end to end.
+Iterations 0 to 2 involve only the teacher and need no answers from the HPC centre. Iteration 3
+lets other people in, and starts when the HPC centre has answered our policy and access questions.
 
 ## Context
 
@@ -50,7 +52,42 @@ LUNARC has answered our policy and access questions. Iteration 1 starts when tho
 
 ## Design decisions
 
-* Comment: Convention for later decisions that compare options against our goals: QOC (Questions, Options, Criteria; MacLean et al., Design Space Analysis, 1991). The Design is the question, each option is a Variant sub-entity, the Goals are the criteria, and Variant helps or hurts Goal relations are the assessments. Candidates: Ollama or vLLM, and backend adapters if the worker supports both. serverLib below predates the convention and keeps its pros and cons as text.
+* Comment: Convention for decisions that compare options against our goals: QOC (Questions, Options, Criteria; MacLean et al., Design Space Analysis, 1991). The Design is the question, each option is a Variant sub-entity, the Goals are the criteria, and Variant helps or hurts Goal relations are the assessments. Candidates: Ollama or vLLM, and backend adapters if the worker supports both. serverLib below predates the convention and keeps its pros and cons as text.
+
+* Design: clientApi has
+  * Gist: The pilot supports the OpenAI Chat Completions API, with OpenCode as the reference client, and is designed so that other client APIs can be added later without redesign.
+  * Spec: To keep that door open, the code keeps four points from the start:
+    * The worker protocol is a neutral envelope that never interprets request bodies or reply chunks (PROTOCOL.md, Relation to client APIs), so a new API needs no protocol change.
+    * The gateway reads the client's key in one replaceable function. First: the Authorization header with a Bearer key.
+    * Token usage is read from replies by one function per API format. First: Chat Completions.
+    * The paths the gateway relays are a configured list. First: /v1/chat/completions and /v1/models.
+  * Why: Chat Completions is the most widely supported API: OpenCode and Pi use it, and both Ollama and vLLM serve it. One API during the pilot means one format to test, log and support.
+  * Variant: chatCompletions has
+    * Spec: OpenAI Chat Completions (/v1/chat/completions), used by OpenCode and Pi. (chosen for the pilot)
+  * Variant: anthropicMessages has
+    * Spec: Anthropic Messages (/v1/messages), used by Claude Code. Served by Ollama (a subset, from version 0.14) and by vLLM.
+  * Variant: openAIResponses has
+    * Spec: OpenAI Responses (/v1/responses), the only API Codex CLI uses with custom providers.
+  * Variant: allClientApis has
+    * Spec: All three, so students can choose their coding agent.
+  * Comment: API documentation:
+    * OpenAI Chat Completions reference: https://platform.openai.com/docs/api-reference/chat
+    * OpenAI streaming format: https://platform.openai.com/docs/api-reference/chat-streaming
+    * OpenAI API as OpenAPI description: https://github.com/openai/openai-openapi
+    * Ollama, OpenAI compatibility: https://docs.ollama.com/api/openai-compatibility
+    * Ollama, Anthropic compatibility: https://docs.ollama.com/api/anthropic-compatibility
+    * vLLM, OpenAI-compatible server: https://docs.vllm.ai/en/latest/serving/openai_compatible_server.html
+    * Pi, custom models and providers: https://pi.dev/docs/latest/models
+    * Server-sent events (WHATWG HTML standard): https://html.spec.whatwg.org/multipage/server-sent-events.html
+
+* Variant: chatCompletions helps Goal: lowOperatingEffort
+* Variant: chatCompletions helps Goal: studentsUseCodingModels
+* Variant: anthropicMessages helps Goal: studentsUseCodingModels
+* Variant: anthropicMessages hurts Goal: lowOperatingEffort
+* Variant: openAIResponses helps Goal: studentsUseCodingModels
+* Variant: openAIResponses hurts Goal: lowOperatingEffort
+* Variant: allClientApis helps Goal: studentsUseCodingModels
+* Variant: allClientApis hurts Goal: lowOperatingEffort
 
 * Design: serverLib has
   * Gist: We choose Jetty 12 for the gateway because it is well maintained and documented, has built-in support for virtual threads, lets us stream replies chunk by chunk with plain blocking code, and serves students' HTTP and workers' WebSocket on one port with flow control.
@@ -69,7 +106,7 @@ LUNARC has answered our policy and access questions. Iteration 1 starts when tho
       * con: Thin, partly dated documentation.
       * con: Non-blocking at its core; blocking or virtual-thread code needs an explicit dispatch, which is easy to get subtly wrong when streaming.
       * con: Long-term direction less clear than Jetty's.
-    * JDK built-in HTTP server (com.sun.net.httpserver, used in iteration 0)
+    * JDK built-in HTTP server (com.sun.net.httpserver, used in iterations 0 and 1)
       * pro: No dependencies; simple; works with virtual threads; streaming proven in iteration 0.
       * con: No WebSocket support, so a second server would be needed for workers.
       * con: Minimal features and limited control over connections and timeouts; aimed at simple use cases.
@@ -108,33 +145,49 @@ LUNARC has answered our policy and access questions. Iteration 1 starts when tho
 ## Releases
 
 * Release: iteration0 has
-  * Gist: Bare-bones feasibility test: the teacher's own OpenCode on the gateway host talks to a coding model on an HPC GPU node through a minimal relay.
-  * Constraints: Only the teacher uses it. No API keys, so the relay endpoints accept requests from the gateway host itself (loopback) only. The SSH tunnel to the HPC centre is opened by hand with the normal 2FA login. Nothing needs answers from the HPC centre.
-  * Feature: infoPage
-  * Feature: loopbackOnlyRelay
+  * Gist: Minimal viable gateway: a plain chat client on the teacher's laptop gets streamed answers from a coding model on an HPC GPU node through the gateway.
+  * Constraints: Only the teacher uses it. No API keys, so the relay accepts requests from loopback only. SSH tunnels are opened by hand with the normal 2FA login.
+  * Comment: Done 2026-11-27.
   * Feature: manualModelServer
   * Feature: personalTunnel
   * Feature: streamingRelay
   * Feature: probingHealth
-  * Feature: metadataLog
+  * Feature: loopbackOnlyRelay
   * Feature: backendConfig
-  * Feature: jobScript
-  * Feature: vllmTrial
-  * Test: opencodeEndToEnd
-  * Test: baselineMeasurements
+  * Feature: chatClient
+  * Test: chatRoundTrip
 
 * Release: iteration1 has
+  * Gist: One user with a real coding agent: the teacher's OpenCode on their own laptop does coding work with tool calls through the gateway.
+  * Constraints: Only the teacher uses it. The laptop reaches the loopback-only gateway through an SSH tunnel to the gateway host. The connection to the HPC centre is unchanged from iteration 0.
+  * Feature: clientTunnel
+  * Feature: metadataLog
+  * Feature: infoPage
+  * Feature: buildScript
+  * Feature: sharedCode
+  * Feature: vllmTrial
+  * Test: opencodeEndToEnd
+  * Test: piEndToEnd
+  * Test: baselineMeasurements
+
+* Release: iteration2 has
+  * Gist: The worker connects out: the worker in the GPU job connects to the gateway over WebSocket as specified in PROTOCOL.md, so the gateway no longer needs an SSH tunnel into the HPC centre.
+  * Constraints: Only the teacher uses it. The worker's connection carries prompts and the worker token, so it uses TLS from the start. First check that a GPU node can reach the gateway host at all.
+  * Feature: reverseWorker
+  * Feature: workerProtocol
+  * Feature: workerTokens
+  * Feature: httpsExposure
+  * Feature: jobScript
+  * Test: workerReconnects
+
+* Release: iteration3 has
   * Gist: Several users: API keys, per-key limits and usage, tested with at least two OpenCode clients at the same time.
-  * Constraints: Starts when the HPC centre has answered the policy and access questions (see Risks). Keys must not travel over plain HTTP: clients on other machines connect through HTTPS (httpsExposure) or an SSH tunnel.
+  * Constraints: Starts when the HPC centre has answered the policy and access questions (see Risks). Keys never travel over plain HTTP.
   * Feature: apiKeys
   * Feature: adminKeyCommand
   * Feature: perKeyConcurrency
   * Feature: fairQueue
   * Feature: perKeyUsage
-  * Feature: reverseWorker
-  * Feature: workerProtocol
-  * Feature: workerTokens
-  * Feature: httpsExposure
   * Test: twoClientsConcurrently
 
 * Release: coursePilot has
@@ -144,48 +197,46 @@ LUNARC has answered our policy and access questions. Iteration 1 starts when tho
   * Feature: offlineMessage
   * Feature: studentMessages
   * Feature: multiBackend
+  * Feature: stickyRouting
   * Feature: gettingStartedPage
 
-* Release: iteration0 precedes Release: iteration1
-* Release: iteration1 precedes Release: coursePilot
+* Release: later has
+  * Gist: Ideas kept for after the pilot, not scheduled.
+  * Feature: moreClientApis
 
-## Iteration 0: feasibility
+* Release: iteration0 precedes Release: iteration1
+* Release: iteration1 precedes Release: iteration2
+* Release: iteration2 precedes Release: iteration3
+* Release: iteration3 precedes Release: coursePilot
+* Release: coursePilot precedes Release: later
+
+## Iteration 0: minimal viable gateway
 
 * Feature: manualModelServer has
   * Spec: Ollama with qwen3-coder:30b runs on an HPC GPU node in an interactive job, with a context length of at least 64k tokens, and reports 100% GPU in `ollama ps`.
-  * Comment: An interactive session on a GPU partition meant for interactive use (gpua40 at LUNARC) is fine for this test.
+  * Comment: Started by worker/start-interactive.sh. At LUNARC the pilot runs on the A40 nodes (gpua40).
 
 * Feature: personalTunnel has
   * Spec: From the gateway host, an SSH tunnel through the HPC login node makes the model server reachable on a local port. The teacher enters the 2FA code once; SSH connection reuse (ControlMaster) keeps it open.
-  * Comment: For iteration 0 only. Replaced by reverseWorker in iteration 1.
+  * Comment: Iterations 0 and 1 only. Replaced by reverseWorker in iteration 2.
 
 * Feature: streamingRelay has
   * Spec: A minimal Scala 3 server on the JDK (built-in HTTP server and HttpClient, virtual threads, no web framework) that forwards every request under /modlypass/v1/ to the configured backend and passes streamed replies back chunk by chunk, unbuffered and unchanged.
   * Why: The relay is the core of the gateway. Proving that streaming and tool calls pass through unchanged is the main feasibility question.
 
 * Feature: probingHealth has
-  * Spec: GET /modlypass/health probes the backend's model list and answers 200 with what it found, or 503 with the reason. It also reports version, build time and uptime. It is public, so it reveals no internal details such as node names.
-
-* Feature: infoPage has
-  * Spec: GET /modlypass/ serves a public static page explaining what modlypass is, with a link to the repository.
+  * Spec: GET /modlypass/health probes the backend's model list and answers 200 with what it found, or 503 with the reason. It also reports version and uptime. It is public, so it reveals no internal details such as node names.
 
 * Feature: loopbackOnlyRelay has
   * Spec: Until API keys exist, requests under /modlypass/v1/ are served only if they come from a loopback address; all others get 403.
   * Why: The gateway host has ports open to the internet. An open relay would let anyone spend the HPC allocation and would break the HPC centre's rules.
 
-* Feature: metadataLog has
-  * Spec: One line per request in an append-only log: time, path, model, HTTP status, duration, time to first byte, and token counts when the backend reports them. No prompt or reply content.
-
 * Feature: backendConfig has
   * Spec: The backend base URL and the server's PORT are given on the command line or in a small config file, with a sensible default port. All endpoints live under the path prefix /modlypass so that a reverse proxy can map it without rewriting.
 
-* Feature: jobScript has
-  * Spec: An sbatch script that starts the model server and the worker on a GPU node.
-  * Comment: Stretch goal for iteration 0. At LUNARC the pilot runs on the A40 nodes (gpua40), possibly on an A40 reserved for the course; the A100 nodes are busy with production jobs. Choosing the partition from the current queue can be done in Scala in the worker rather than in bash.
-
-* Feature: vllmTrial has
-  * Spec: vLLM serves the same model on a GPU node, and the relay works against it unchanged.
-  * Comment: Stretch goal for iteration 0. Needed before the course to judge capacity. A vLLM module has been requested from the HPC centre; the official image via Apptainer is the fallback. On a 48 GB A40 the model must be 4-bit quantized (AWQ or GPTQ); full precision does not fit.
+* Feature: chatClient has
+  * Spec: A plain Scala command-line client that reads lines from standard input, sends the conversation to the gateway, and prints the streamed reply with time to first token and total time.
+  * Why: Tests the whole chain without a coding agent in the way.
 
 * Feature: streamingRelay requires Feature: backendConfig
 * Feature: probingHealth requires Feature: backendConfig
@@ -195,19 +246,91 @@ LUNARC has answered our policy and access questions. Iteration 1 starts when tho
 * Feature: streamingRelay helps Goal: studentsUseCodingModels
 * Feature: probingHealth helps Goal: honestAvailability
 * Feature: loopbackOnlyRelay helps Goal: policyCompliance
+
+* Test: chatRoundTrip has
+  * Spec: The chat client on the teacher's laptop gets a streamed answer from the model on an HPC GPU node through the gateway.
+  * Comment: Passed 2026-11-27: 47 tokens per second on the node, about 75 through the chain.
+
+* Test: chatRoundTrip verifies Feature: streamingRelay
+
+## Iteration 1: one user with OpenCode
+
+* Feature: clientTunnel has
+  * Spec: The teacher's laptop reaches the gateway, which accepts relay requests from loopback only, through an SSH tunnel to the gateway host, so the coding agent uses baseURL http://localhost:PORT/modlypass/v1.
+
+* Feature: metadataLog has
+  * Spec: One line per request in an append-only log: time, path, model, HTTP status, duration, time to first byte, and token counts when the backend reports them. No prompt or reply content.
+  * Comment: Iteration 0 prints such a line to the console, without model and token counts.
+
+* Feature: infoPage has
+  * Spec: GET /modlypass/ serves a public static page explaining what modlypass is, with a link to the repository.
+
+* Feature: buildScript has
+  * Spec: build.sc in the repository root, a scala-cli script using os-lib, checks that Java 21 or later and scala-cli are installed, then compiles and tests every project and prints a summary. The exit code is 1 if anything fails. Run it with `scala build.sc`, or `scala build.sc -- worker client` for some projects.
+
+* Feature: sharedCode has
+  * Spec: Code used by more than one of worker, gateway and client lives in common/src. A project includes it with `//> using file ../common/src` and also declares its dependencies. The tests in common/src run in every including project's tests. First content: the protocol messages of PROTOCOL.md.
+
+* Feature: vllmTrial has
+  * Spec: vLLM serves the same model on a GPU node, and the relay works against it unchanged.
+  * Comment: Stretch goal, whenever vLLM is available. Needed before the course to judge capacity. A vLLM module has been requested from the HPC centre; the official image via Apptainer is the fallback. On a 48 GB A40 the model must be 4-bit quantized (AWQ or GPTQ); full precision does not fit.
+
+* Feature: clientTunnel requires Feature: loopbackOnlyRelay
 * Feature: metadataLog helps Goal: privacy
 * Feature: metadataLog helps Goal: fairSharing
+* Feature: buildScript helps Goal: lowOperatingEffort
 
 * Test: opencodeEndToEnd has
-  * Spec: OpenCode on the gateway host, configured with baseURL http://localhost:PORT/modlypass/v1 as an OpenAI-compatible provider, completes a small coding task that needs tool calls (read a file, edit it, run a command), with replies streaming visibly.
+  * Spec: OpenCode on the teacher's laptop, configured through clientTunnel as an OpenAI-compatible provider, completes a small coding task that needs tool calls (read a file, edit it, run a command), with replies streaming visibly.
+
+* Test: piEndToEnd has
+  * Spec: The same task with the Pi coding agent, configured as a custom provider with api openai-completions, as a second client of the same API.
 
 * Test: baselineMeasurements has
   * Spec: Record time to first token and tokens per second for a short prompt and for a prompt near 32k tokens, GPU memory use, and model load time. These numbers set the capacity assumptions for later iterations.
+  * Comment: Short-prompt numbers and load time were recorded in iteration 0.
 
-* Test: opencodeEndToEnd verifies Feature: streamingRelay
+* Test: opencodeEndToEnd verifies Goal: studentsUseCodingModels
+* Test: piEndToEnd verifies Design: clientApi
 * Test: baselineMeasurements verifies Goal: fairSharing
 
-## Iteration 1: several users
+## Iteration 2: the worker connects out
+
+* Feature: reverseWorker has
+  * Spec: A worker in the GPU job opens a WebSocket connection from the HPC centre to the gateway and relays requests to the model server on the node's loopback. The gateway needs no login at the HPC centre and GPU nodes need no open ports. The worker reconnects with backoff when the connection is lost.
+  * Why: The SSH tunnel needs the teacher's 2FA on every reconnect and dies when the job ends. Suggested by the HPC centre.
+
+* Feature: workerProtocol has
+  * Spec: JSON messages over WebSocket as specified in PROTOCOL.md: separate message types per direction, request ids, streamed chunks, cancel, heartbeat, close codes, negotiated version. Both sides use the messages in common/src.
+  * Comment: The gateway moves from the JDK HTTP server to Jetty 12 (see Design: serverLib).
+
+* Feature: workerTokens has
+  * Spec: A worker authenticates with a secret token in the Authorization header of the WebSocket upgrade. Only a hash is stored on the gateway. Workers are accepted only from the HPC centre's address ranges, and only over TLS.
+  * Why: A fake worker would receive students' prompts.
+
+* Feature: httpsExposure has
+  * Spec: The gateway is reachable over HTTPS through the department's nginx, with buffering off and long read timeouts so streaming works, for both coding agents and workers (WebSocket).
+
+* Feature: jobScript has
+  * Spec: An sbatch script that starts the model server and the worker on a GPU node.
+  * Comment: At LUNARC on the A40 nodes (gpua40), possibly on an A40 reserved for the course; the A100 nodes are busy with production jobs. Choosing the partition from the current queue can be done in Scala in the worker rather than in bash.
+
+* Feature: reverseWorker requires
+  * Feature: workerProtocol
+  * Feature: workerTokens
+  * Feature: httpsExposure
+* Feature: workerProtocol requires Feature: sharedCode
+* Feature: reverseWorker helps Goal: lowOperatingEffort
+* Feature: reverseWorker helps Goal: honestAvailability
+* Feature: reverseWorker helps Goal: policyCompliance
+* Feature: workerTokens helps Goal: privacy
+
+* Test: workerReconnects has
+  * Spec: With the worker connected out, a streamed request works as in iteration 1. After a gateway restart the worker reconnects by itself. When the job ends, health turns to 503 within a minute. A request the client cancels stops on the model server.
+
+* Test: workerReconnects verifies Feature: reverseWorker
+
+## Iteration 3: several users
 
 * Feature: apiKeys has
   * Spec: Every request must carry a valid key in the Authorization header. Only a hash of each key is stored. A key can be revoked.
@@ -223,27 +346,6 @@ LUNARC has answered our policy and access questions. Iteration 1 starts when tho
 
 * Feature: perKeyUsage has
   * Spec: The metadata log records the key's owner, and usage can be summed per user.
-
-* Feature: reverseWorker has
-  * Spec: A worker in the GPU job opens a WebSocket connection from the HPC centre to the gateway and relays requests to the model server on the node's loopback. The gateway needs no login at the HPC centre and GPU nodes need no open ports. The worker reconnects with backoff when the connection is lost.
-  * Why: The SSH tunnel needs the teacher's 2FA on every reconnect and dies when the job ends. Suggested by the HPC centre.
-
-* Feature: workerProtocol has
-  * Spec: JSON messages over WebSocket as specified in PROTOCOL.md: separate message types per direction, request ids, streamed chunks, cancel, heartbeat, close codes, negotiated version. Both sides share one Scala source for the messages.
-  * Comment: The gateway moves from the JDK HTTP server to Jetty 12 so that students' HTTP and workers' WebSocket share one server and one port.
-
-* Feature: workerTokens has
-  * Spec: A worker authenticates with a secret token in the Authorization header of the WebSocket upgrade. Only a hash is stored on the gateway. Workers are accepted only from the HPC centre's address ranges, and only over TLS.
-  * Why: A fake worker would receive students' prompts.
-
-* Feature: reverseWorker requires
-  * Feature: workerProtocol
-  * Feature: workerTokens
-  * Feature: httpsExposure
-* Feature: reverseWorker helps Goal: lowOperatingEffort
-* Feature: reverseWorker helps Goal: honestAvailability
-* Feature: reverseWorker helps Goal: policyCompliance
-* Feature: workerTokens helps Goal: privacy
 
 * Feature: perKeyConcurrency requires Feature: apiKeys
 * Feature: fairQueue requires Feature: perKeyConcurrency
@@ -269,34 +371,51 @@ LUNARC has answered our policy and access questions. Iteration 1 starts when tho
 * Feature: offlineMessage has
   * Spec: When no backend is up, clients get a clear reply such as "model offline, back at 08:00" instead of a timeout.
 
-* Feature: httpsExposure has
-  * Spec: The gateway is reachable over HTTPS through the department's nginx, with buffering off and long read timeouts so streaming works.
-
 * Feature: studentMessages has
   * Spec: From a course list (CSV with name and e-mail) the admin command writes one message per student with the key and a ready-to-paste opencode.json.
 
 * Feature: multiBackend has
   * Spec: Requests are spread over several model servers, e.g. a second GPU during scheduled labs.
 
+* Feature: stickyRouting has
+  * Spec: With several workers, requests with the same key go to the same worker while it is up, so the model server can reuse the context it computed for that user's previous request (prefix caching).
+  * Why: A coding agent's next request repeats the whole conversation so far. The protocol needs no session id, because each request carries the full conversation.
+
 * Feature: gettingStartedPage has
   * Spec: A short page telling students how to install OpenCode and use their key.
 
 * Feature: gpuSecondBudgets requires Feature: perKeyUsage
 * Feature: studentMessages requires Feature: adminKeyCommand
+* Feature: stickyRouting requires
+  * Feature: multiBackend
+  * Feature: apiKeys
 
 * Feature: gpuSecondBudgets helps Goal: fairSharing
 * Feature: offlineMessage helps Goal: honestAvailability
 * Feature: studentMessages helps Goal: lowOperatingEffort
+* Feature: stickyRouting helps Goal: studentsUseCodingModels
+
+## Later
+
+* Feature: moreClientApis has
+  * Spec: Support coding agents that use other APIs: Anthropic Messages for Claude Code (ANTHROPIC_BASE_URL set to the gateway's /modlypass URL; the key in x-api-key or as a Bearer token) and OpenAI Responses for Codex CLI (custom provider with wire_api responses). The gateway accepts the key in x-api-key as well, relays /v1/messages and /v1/responses, and reads token usage from their reply formats.
+  * Comment: First check which of these Ollama and vLLM serve well enough with our model. See Design: clientApi.
+
+* Feature: moreClientApis requires Feature: apiKeys
 
 ## Risks
 
 * Risk: studentUseNotAllowed has
   * Spec: The HPC centre does not allow indirect use by students.
-  * Comment: Blocks iteration 1 for real students; iteration 0 is unaffected.
+  * Comment: Blocks iteration 3 and the course pilot; iterations 0 to 2 involve only the teacher.
 
 * Risk: twoFactorBlocksService has
   * Spec: The tunnel needs a 2FA code on every reconnect, so the service cannot stay up unattended.
   * Comment: Mitigation: reverseWorker, so only job submission needs 2FA.
+
+* Risk: httpsSetupDelayed has
+  * Spec: The department's nginx mapping for HTTPS is set up by others and may take time.
+  * Comment: Ask early; iteration 2 needs it for the worker connection.
 
 * Risk: sharedNodeExposure has
   * Spec: On a GPU node shared with other users' jobs, other users can reach the model server on the node's loopback, because Ollama has no authentication.
@@ -314,10 +433,11 @@ LUNARC has answered our policy and access questions. Iteration 1 starts when tho
 
 * Risk: ollamaTooSlowForClass has
   * Spec: Ollama on one GPU cannot serve 10 to 15 simultaneous coding-agent users with large contexts.
-  * Comment: Mitigation: vllmTrial and multiBackend.
+  * Comment: Mitigation: vllmTrial, multiBackend and stickyRouting.
 
 * Risk: studentUseNotAllowed hurts Goal: policyCompliance
 * Risk: twoFactorBlocksService hurts Goal: lowOperatingEffort
+* Risk: httpsSetupDelayed hurts Goal: lowOperatingEffort
 * Risk: sharedNodeExposure hurts Goal: policyCompliance
 * Risk: sharedNodeExposure hurts Goal: privacy
 * Feature: reverseWorker hurts Risk: twoFactorBlocksService
