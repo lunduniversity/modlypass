@@ -48,6 +48,39 @@ LUNARC has answered our policy and access questions. Iteration 1 starts when tho
 * Goal: lowOperatingEffort has
   * Spec: Day-to-day running needs little manual work from the teacher.
 
+## Design decisions
+
+* Design: serverLib has
+  * Gist: We choose Jetty 12 for the gateway because it is well maintained and documented, has built-in support for virtual threads, lets us stream replies chunk by chunk with plain blocking code, and serves students' HTTP and workers' WebSocket on one port with flow control.
+  * Spec: The gateway needs an HTTP server that streams replies to about 25 students and a WebSocket server for a few workers (see PROTOCOL.md), behind a reverse proxy that terminates TLS, maintained by a small team. Alternatives considered:
+    * Jetty 12 (chosen)
+      * pro: Eclipse Foundation project with many maintainers, frequent releases and a documented security process.
+      * pro: Extensive, current documentation.
+      * pro: Built-in virtual thread support; blocking code is fine, so the current pipe-and-flush relay carries over.
+      * pro: Mature WebSocket server with explicit flow control, which protects gateway memory when a client reads slowly.
+      * pro: HTTP and WebSocket on the same port.
+      * con: About ten jars; a new API to learn (version 12 differs a lot from 9 to 11).
+    * Undertow 2.3
+      * pro: Few jars; simple WebSocket listener API; HTTP and WebSocket on the same port.
+      * pro: Underlies the Scala framework cask, already used by the teacher in another project, which would mean less gateway code.
+      * con: Smaller team, fewer releases; security fixes follow the Red Hat process.
+      * con: Thin, partly dated documentation.
+      * con: Non-blocking at its core; blocking or virtual-thread code needs an explicit dispatch, which is easy to get subtly wrong when streaming.
+      * con: Long-term direction less clear than Jetty's.
+    * JDK built-in HTTP server (com.sun.net.httpserver, used in iteration 0)
+      * pro: No dependencies; simple; works with virtual threads; streaming proven in iteration 0.
+      * con: No WebSocket support, so a second server would be needed for workers.
+      * con: Minimal features and limited control over connections and timeouts; aimed at simple use cases.
+    * Java-WebSocket (org.java-websocket), next to the JDK server
+      * pro: One small jar; very simple callback API.
+      * con: Essentially one maintainer and irregular releases, a concern for a service exposed to the network.
+      * con: Always its own port and server next to the HTTP server: two servers to run, configure and secure.
+      * con: WebSocket only; does not replace the HTTP server.
+  * Comment: If less code matters more than control, a short spike with cask (a streaming relay plus one WebSocket endpoint, checking that chunks arrive unbuffered) could revisit this choice.
+
+* Design: serverLib helps Goal: lowOperatingEffort
+* Design: serverLib helps Goal: studentsUseCodingModels
+
 ## Releases
 
 * Release: iteration0 has
