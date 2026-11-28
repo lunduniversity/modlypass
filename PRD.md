@@ -190,6 +190,7 @@ lets other people in, and starts when the HPC centre has answered our policy and
   * Test: opencodeEndToEnd
   * Test: piEndToEnd
   * Test: baselineMeasurements
+  * Test: nodeReachesGateway
 
 * Release: iteration2 has
   * Gist: The worker connects out: the worker in the GPU job connects to the gateway over WebSocket as specified in PROTOCOL.md, so the gateway no longer needs an SSH tunnel into the HPC centre.
@@ -199,6 +200,7 @@ lets other people in, and starts when the HPC centre has answered our policy and
   * Feature: workerTokens
   * Feature: httpsExposure
   * Feature: jobScript
+  * Test: webSocketSpike
   * Test: workerReconnects
 
 * Release: iteration3 has
@@ -312,6 +314,11 @@ lets other people in, and starts when the HPC centre has answered our policy and
   * Spec: Record time to first token and tokens per second for a short prompt and for a prompt near 32k tokens, GPU memory use, and model load time. These numbers set the capacity assumptions for later iterations.
   * Comment: Short-prompt numbers and load time were recorded in iteration 0.
 
+* Test: nodeReachesGateway has
+  * Spec: From a GPU node in a running job, a plain HTTP request to a throwaway server on an open port of the gateway host gets an answer. A timeout means something blocks connections from GPU nodes to the gateway host.
+  * Why: Iteration 2 assumes that GPU nodes can open connections to the gateway host; nothing has tested that yet.
+
+* Test: nodeReachesGateway verifies Feature: reverseWorker
 * Test: opencodeEndToEnd verifies Goal: studentsUseCodingModels
 * Test: piEndToEnd verifies Design: clientApi
 * Test: baselineMeasurements verifies Goal: fairSharing
@@ -346,6 +353,12 @@ lets other people in, and starts when the HPC centre has answered our policy and
 * Feature: reverseWorker helps Goal: honestAvailability
 * Feature: reverseWorker helps Goal: policyCompliance
 * Feature: workerTokens helps Goal: privacy
+
+* Test: webSocketSpike has
+  * Spec: The first step of iteration 2: a minimal WebSocket client on a GPU node connects through the department's nginx to a minimal endpoint on the gateway host, exchanges messages, and stays connected through at least ten minutes without traffic other than pings.
+  * Why: Firewalls and proxies may refuse the WebSocket upgrade or cut idle connections; better to know before building the real worker connection.
+
+* Test: webSocketSpike verifies Feature: reverseWorker
 
 * Test: workerReconnects has
   * Spec: With the worker connected out, a streamed request works as in iteration 1. After a gateway restart the worker reconnects by itself. When the job ends, health turns to 503 within a minute. A request the client cancels stops on the model server.
@@ -435,6 +448,10 @@ lets other people in, and starts when the HPC centre has answered our policy and
   * Spec: The tunnel needs a 2FA code on every reconnect, so the service cannot stay up unattended.
   * Comment: Mitigation: reverseWorker, so only job submission needs 2FA.
 
+* Risk: nodeCannotReachGateway has
+  * Spec: The HPC centre's network or the department's firewall blocks connections from GPU nodes to the gateway host, or cuts idle WebSocket connections.
+  * Comment: Found early by nodeReachesGateway and webSocketSpike. Mitigation: ask the HPC centre for an opening or a proxy, or keep the SSH tunnel from the gateway host and accept the 2FA cost.
+
 * Risk: httpsSetupDelayed has
   * Spec: The department's nginx mapping for HTTPS is set up by others and may take time.
   * Comment: Ask early; iteration 2 needs it for the worker connection.
@@ -459,6 +476,7 @@ lets other people in, and starts when the HPC centre has answered our policy and
 
 * Risk: studentUseNotAllowed hurts Goal: policyCompliance
 * Risk: twoFactorBlocksService hurts Goal: lowOperatingEffort
+* Risk: nodeCannotReachGateway hurts Goal: lowOperatingEffort
 * Risk: httpsSetupDelayed hurts Goal: lowOperatingEffort
 * Risk: sharedNodeExposure hurts Goal: policyCompliance
 * Risk: sharedNodeExposure hurts Goal: privacy
