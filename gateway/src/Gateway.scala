@@ -3,11 +3,13 @@
 // metadata log. com.sun.net.httpserver + java.net.http with virtual threads; ujson for reading
 // the model name and token counts.
 //
-//   scala run gateway -- [--port N] [--backend URL] [--log FILE] [--config FILE]
+//   scala run gateway -- [--bind 127.0.0.1|0.0.0.0] [--port N] [--backend URL] [--log FILE] [--config FILE]
 //
 // Settings: command line > config file (~/.config/modlypass/settings.conf, KEY=value) > defaults.
-// Security (iterations 0 to 2): listens on 127.0.0.1 only, and the relay also refuses any
-// non-loopback client, so nobody but local users (and SSH tunnels) can spend the HPC allocation.
+// Security (iterations 0 to 2): listens on 127.0.0.1 by default. With --bind 0.0.0.0 (so that
+// the department's reverse proxy can reach it) the info page and health check are public, but
+// the relay still refuses every non-loopback client, so nobody but local users (and SSH
+// tunnels) can spend the HPC allocation.
 
 import java.net.{InetAddress, InetSocketAddress, URI}
 import java.net.http.{HttpClient, HttpRequest, HttpResponse}
@@ -25,7 +27,10 @@ object Gateway {
 
   type Port = Int
 
-  case class Settings(port: Port, backend: URI, logFile: java.nio.file.Path)
+  case class Settings(bind: String, port: Port, backend: URI, logFile: java.nio.file.Path)
+
+  /** Loopback only (the default), or all interfaces so a reverse proxy on another host can connect. */
+  val BindChoices: List[String] = List("127.0.0.1", "0.0.0.0")
 
   /** One settings file shared by all modlypass parts (KEY=value lines). */
   val defaultConfigFile: java.nio.file.Path =
@@ -42,12 +47,17 @@ object Gateway {
     val t = v.trim
     if t.length >= 2 && (t.head == '"' || t.head == '\'') && t.last == t.head then t.substring(1, t.length - 1) else t
 
-  val defaults: Map[String, String] =
-    Map("PORT" -> "8099", "BACKEND" -> "http://127.0.0.1:11500", "LOG" -> defaultLogFile.toString)
+  val defaults: Map[String, String] = Map(
+    "BIND" -> "127.0.0.1",
+    "PORT" -> "8099",
+    "BACKEND" -> "http://127.0.0.1:11500",
+    "LOG" -> defaultLogFile.toString
+  )
 
   val usage: String =
-    """usage: scala run gateway -- [--port N] [--backend URL] [--log FILE] [--config FILE]
-      |  config file keys: PORT, BACKEND, LOG (default file ~/.config/modlypass/settings.conf)
+    """usage: scala run gateway -- [--bind 127.0.0.1|0.0.0.0] [--port N] [--backend URL] [--log FILE] [--config FILE]
+      |  config file keys: BIND, PORT, BACKEND, LOG (default file ~/.config/modlypass/settings.conf)
+      |  --bind 0.0.0.0 lets a reverse proxy on another host connect; the relay stays loopback-only
       |  default log: ~/.local/state/modlypass/gateway.log""".stripMargin
 
   // ---------- pure core ----------
@@ -60,6 +70,7 @@ object Gateway {
         case Seq() => Right((overrides = acc, configFile = cfg))
         case Seq("--help", _*) | Seq("-h", _*) => Left(usage)
         case Seq(flag) => Left(s"missing value for $flag\n$usage")
+        case Seq("--bind", v, more*) => loop(more, acc + ("BIND" -> v), cfg)
         case Seq("--port", v, more*) => loop(more, acc + ("PORT" -> v), cfg)
         case Seq("--backend", v, more*) => loop(more, acc + ("BACKEND" -> v), cfg)
         case Seq("--log", v, more*) => loop(more, acc + ("LOG" -> v), cfg)
@@ -71,12 +82,14 @@ object Gateway {
   def resolve(layers: Map[String, String]*): Either[String, Settings] =
     val merged = layers.foldLeft(Map.empty[String, String])(_ ++ _)
     for
+      bind <- merged.get("BIND").map(_.trim).filter(BindChoices.contains)
+        .toRight(s"BIND must be ${BindChoices.mkString(" or ")}, got ${merged.getOrElse("BIND", "(none)")}")
       port <- merged.get("PORT").flatMap(_.trim.toIntOption).filter(p => p > 1024 && p < 65536)
         .toRight(s"PORT must be a number in 1025..65535, got ${merged.getOrElse("PORT", "(none)")}")
       backend <- parseBackend(merged.getOrElse("BACKEND", ""))
       log <- merged.get("LOG").map(_.trim).filter(_.startsWith("/")).map(java.nio.file.Path.of(_))
         .toRight(s"LOG must be an absolute file path, got ${merged.getOrElse("LOG", "(none)")}")
-    yield Settings(port, backend, log)
+    yield Settings(bind, port, backend, log)
 
   private def parseBackend(s: String): Either[String, URI] =
     try
@@ -236,14 +249,17 @@ object Gateway {
 
   private def serve(s: Settings): Unit =
     java.nio.file.Files.createDirectories(s.logFile.getParent)
-    val server = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress, s.port), 0)
+    val server = HttpServer.create(InetSocketAddress(InetAddress.getByName(s.bind), s.port), 0)
     server.setExecutor(java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor())
-    // The longest matching context wins, so /modlypass catches only what the others do not.
+    // The longest matching context wins: / catches what /modlypass does not, and so on.
+    server.createContext("/", ex => handle(ex, s)(root(ex)))
     server.createContext(Prefix, ex => handle(ex, s)(infoPage(ex)))
     server.createContext(s"$Prefix/health", ex => handle(ex, s)(health(ex, s)))
     server.createContext(RelayPrefix, ex => handle(ex, s)(relay(ex, s)))
     server.start()
-    println(s"[gateway] modlypass gateway $Version on http://127.0.0.1:${s.port}$Prefix/  backend ${s.backend}")
+    println(s"[gateway] modlypass gateway $Version on http://${s.bind}:${s.port}$Prefix/  backend ${s.backend}")
+    if s.bind != "127.0.0.1" then
+      println(s"[gateway] NOTE: bound to ${s.bind}: info page and health are reachable from the network; the relay stays loopback-only")
     println(s"[gateway] OpenAI base URL: http://localhost:${s.port}${RelayPrefix.stripSuffix("/")}")
     println(s"[gateway] metadata log: ${s.logFile}")
 
@@ -295,6 +311,14 @@ object Gateway {
       ex.sendResponseHeaders(status, bytes.length.toLong)
       ex.getResponseBody.write(bytes)
       Outcome(status = status, bytes = bytes.length.toLong, firstByteMs = 0L)
+
+  /** A bare host name (e.g. behind a reverse proxy with its own name) leads to the info page. */
+  private def root(ex: HttpExchange): Outcome =
+    if ex.getRequestURI.getPath != "/" then respond(ex, 404, """{"error":"not found"}""")
+    else
+      ex.getResponseHeaders.set("Location", s"$Prefix/")
+      ex.sendResponseHeaders(302, -1)
+      Outcome(status = 302, bytes = 0L, firstByteMs = 0L)
 
   private def infoPage(ex: HttpExchange): Outcome =
     val path = ex.getRequestURI.getPath

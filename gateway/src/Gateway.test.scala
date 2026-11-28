@@ -56,6 +56,13 @@ class GatewayTest extends munit.FunSuite {
     assertEquals(unquote("\""), "\"")
   }
 
+  test("BIND: loopback by default, 0.0.0.0 allowed, anything else refused") {
+    assertEquals(resolve(defaults).toOption.get.bind, "127.0.0.1")
+    assertEquals(resolve(defaults, Map("BIND" -> "0.0.0.0")).toOption.get.bind, "0.0.0.0")
+    assert(resolve(defaults, Map("BIND" -> "10.0.0.5")).left.exists(_.contains("BIND")))
+    assertEquals(parseArgs(Seq("--bind", "0.0.0.0")).toOption.get.overrides, Map("BIND" -> "0.0.0.0"))
+  }
+
   test("LOG: defaults to the state directory, can be overridden, must be absolute") {
     assert(resolve(defaults).toOption.get.logFile.toString.endsWith("/modlypass/gateway.log"))
     assertEquals(resolve(defaults, Map("LOG" -> "/tmp/g.log")).toOption.get.logFile.toString, "/tmp/g.log")

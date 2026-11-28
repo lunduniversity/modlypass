@@ -351,6 +351,7 @@ lets other people in, and starts when the HPC centre has answered our policy and
 
 * Feature: httpsExposure has
   * Spec: The gateway is reachable over HTTPS through the department's nginx, with buffering off and long read timeouts so streaming works, for both coding agents and workers (WebSocket).
+  * Comment: Planned mapping: its own host name to the gateway's port with the path unchanged, so public and tunnel URLs differ only in the host. The gateway listens on all interfaces with BIND 0.0.0.0 (the relay stays loopback-only), and redirects / to the info page. Requested 2026-11-28.
 
 * Feature: jobScript has
   * Spec: An sbatch script that starts the model server and the worker on a GPU node.
