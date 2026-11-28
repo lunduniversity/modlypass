@@ -237,8 +237,8 @@ project ICCIS (Interactive Code Generation for Students at LTH).
 - [x] Manual end-to-end test: model on an HPC GPU node, SSH tunnel, dumb client.
 - [ ] Same test with OpenCode (tool calls through the relay).
 - [x] Draft [`PROTOCOL.md`](PROTOCOL.md): the worker connects out from the HPC centre to the
-      gateway, JSON over WebSocket (suggested by LUNARC staff).
-- [ ] Review `PROTOCOL.md` (Björn; LUNARC staff welcome to comment).
+      gateway (suggested by LUNARC), JSON over WebSocket.
+- [ ] Review `PROTOCOL.md` (Björn; colleagues welcome to comment).
 - [ ] Worker connection: shared protocol code, Jetty 12 in the gateway, worker tokens.
 - [ ] Slurm job script that starts the model server and the worker, plus job chaining
       (interactive start script and info file done).

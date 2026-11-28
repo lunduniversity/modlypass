@@ -124,11 +124,11 @@ LUNARC has answered our policy and access questions. Iteration 1 starts when tho
 
 * Feature: jobScript has
   * Spec: An sbatch script that starts the model server and the worker on a GPU node.
-  * Comment: Stretch goal for iteration 0. Real service runs use a batch partition (gpua100 or gpua100i at LUNARC). Choosing the partition from the current queue can be done in Scala in the worker rather than in bash.
+  * Comment: Stretch goal for iteration 0. At LUNARC the pilot runs on the A40 nodes (gpua40), possibly on an A40 reserved for the course; the A100 nodes are busy with production jobs. Choosing the partition from the current queue can be done in Scala in the worker rather than in bash.
 
 * Feature: vllmTrial has
-  * Spec: The official vLLM image (pulled with Apptainer) serves the same model on a GPU node, and the relay works against it unchanged.
-  * Comment: Stretch goal for iteration 0. Needed before the course to judge capacity.
+  * Spec: vLLM serves the same model on a GPU node, and the relay works against it unchanged.
+  * Comment: Stretch goal for iteration 0. Needed before the course to judge capacity. A vLLM module has been requested from the HPC centre; the official image via Apptainer is the fallback. On a 48 GB A40 the model must be 4-bit quantized (AWQ or GPTQ); full precision does not fit.
 
 * Feature: streamingRelay requires Feature: backendConfig
 * Feature: probingHealth requires Feature: backendConfig
@@ -246,7 +246,11 @@ LUNARC has answered our policy and access questions. Iteration 1 starts when tho
   * Comment: Mitigation to discuss with the HPC centre: an exclusive node, or vLLM with an API key.
 
 * Risk: allocationTooSmall has
-  * Spec: Full-node charging on gpua100 gives about 208 GPU-hours a month, which may not cover service hours plus labs.
+  * Spec: The allocation in core-hours may not cover service hours plus labs, depending on how GPU jobs are charged (per requested core or per whole node).
+
+* Risk: sharedGpuPreempted has
+  * Spec: Without a GPU reserved for the course, service jobs compete with other users' jobs and may wait in the queue or be ended early.
+  * Comment: Mitigation under discussion with the HPC centre: an A40 reserved for the course period.
 
 * Risk: projectEndsBeforeCourse has
   * Spec: The current allocation appears to end in February 2027, before the course ends in March.
@@ -261,5 +265,7 @@ LUNARC has answered our policy and access questions. Iteration 1 starts when tho
 * Risk: sharedNodeExposure hurts Goal: privacy
 * Feature: reverseWorker hurts Risk: twoFactorBlocksService
 * Risk: allocationTooSmall hurts Goal: fairSharing
+* Risk: sharedGpuPreempted hurts Goal: honestAvailability
+* Risk: sharedGpuPreempted hurts Goal: studentsUseCodingModels
 * Risk: ollamaTooSlowForClass hurts Goal: studentsUseCodingModels
 * Risk: projectEndsBeforeCourse hurts Goal: studentsUseCodingModels

@@ -2,7 +2,7 @@
 
 **Status: draft, protocol version 1.** Not implemented yet.
 
-> **TODO:** Björn to review this draft. Comments from LUNARC staff are welcome but not expected.
+> **TODO:** Björn to review this draft. Comments from colleagues are welcome but not expected.
 
 This is how a **worker** (running in a batch job on an HPC GPU node, next to the model server)
 talks to the **gateway** (where students' coding agents connect). The worker opens the
