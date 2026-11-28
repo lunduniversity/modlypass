@@ -56,6 +56,55 @@ class GatewayTest extends munit.FunSuite {
     assertEquals(unquote("\""), "\"")
   }
 
+  test("LOG: defaults to the state directory, can be overridden, must be absolute") {
+    assert(resolve(defaults).toOption.get.logFile.toString.endsWith("/modlypass/gateway.log"))
+    assertEquals(resolve(defaults, Map("LOG" -> "/tmp/g.log")).toOption.get.logFile.toString, "/tmp/g.log")
+    assert(resolve(defaults, Map("LOG" -> "g.log")).isLeft)
+    assertEquals(parseArgs(Seq("--log", "/tmp/x.log")).toOption.get.overrides, Map("LOG" -> "/tmp/x.log"))
+  }
+
+  test("log line has every field, with - for unknown values") {
+    val e = Entry(java.time.Instant.parse("2026-11-28T16:00:00Z"), "POST", "/modlypass/v1/chat/completions",
+      200, 641, 1801, 19564, "127.0.0.1", Some("qwen3-coder:30b"), Some(true), Some((promptTokens = 8500, completionTokens = 120)))
+    assertEquals(logLine(e),
+      "2026-11-28T16:00:00Z POST /modlypass/v1/chat/completions status=200 ttfb=641ms total=1801ms bytes=19564 " +
+        "model=qwen3-coder:30b stream=true prompt_tokens=8500 completion_tokens=120 from=127.0.0.1")
+    val bare = logLine(e.copy(model = None, stream = None, usage = None))
+    assert(bare.contains("model=- stream=- prompt_tokens=- completion_tokens=-"), bare)
+  }
+
+  test("client-supplied text cannot forge log lines or bloat the log") {
+    val evil = "m\n2026-01-01 POST /fake status=200 " + "x" * 500
+    val line = logLine(Entry(java.time.Instant.EPOCH, "POST", "/p", 200, 0, 0, 0, "::1", model = Some(evil)))
+    assert(!line.contains("\n"))
+    assert(safeToken(evil).length <= 80)
+    assertEquals(safeToken("\n\t "), "-")
+    assertEquals(safeToken("0:0:0:0:0:0:0:1"), "0:0:0:0:0:0:0:1")
+  }
+
+  test("requestFacts reads only model and stream, and survives garbage") {
+    val body = """{"model":"qwen3-coder:30b","stream":true,"messages":[{"role":"user","content":"secret"}]}"""
+    assertEquals(requestFacts(body.getBytes("UTF-8")), (model = Some("qwen3-coder:30b"), stream = Some(true)))
+    assertEquals(requestFacts("""{"messages":[]}""".getBytes("UTF-8")), (model = None, stream = None))
+    assertEquals(requestFacts("not json".getBytes("UTF-8")), (model = None, stream = None))
+    assertEquals(requestFacts(Array.emptyByteArray), (model = None, stream = None))
+  }
+
+  test("usageFromTail finds token counts in a JSON reply and in the last SSE chunk") {
+    val json = """{"choices":[{"message":{"content":"hi"}}],"usage":{"prompt_tokens":12,"completion_tokens":3,"total_tokens":15}}"""
+    assertEquals(usageFromTail(json), Some((promptTokens = 12, completionTokens = 3)))
+    val sse = "data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\n" +
+      "data: {\"choices\":[],\"usage\":{\"prompt_tokens\": 8500, \"completion_tokens\": 120}}\n\ndata: [DONE]\n\n"
+    assertEquals(usageFromTail(sse), Some((promptTokens = 8500, completionTokens = 120)))
+    assertEquals(usageFromTail("data: {\"choices\":[]}\n\ndata: [DONE]\n\n"), None)
+  }
+
+  test("info page links the repository and health, and names no hosts") {
+    assert(infoPageHtml.contains(RepoUrl))
+    assert(infoPageHtml.contains("/modlypass/health"))
+    assert(!infoPageHtml.contains("127.0.0.1") && !infoPageHtml.contains("localhost"))
+  }
+
   test("health JSON reports ok or the reason, with escaping") {
     assert(healthJson(Right(()), 5).contains(""""status":"ok""""))
     val bad = healthJson(Left("say \"hi\"\n"), 5)

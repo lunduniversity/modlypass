@@ -284,10 +284,11 @@ lets other people in, and starts when the HPC centre has answered our policy and
 
 * Feature: metadataLog has
   * Spec: One line per request in an append-only log: time, path, model, HTTP status, duration, time to first byte, and token counts when the backend reports them. No prompt or reply content.
-  * Comment: Iteration 0 prints such a line to the console, without model and token counts.
+  * Comment: Implemented 2026-11-28: key=value lines to the console and to ~/.local/state/modlypass/gateway.log (LOG, --log). Client-supplied values are reduced to safe characters so log lines cannot be forged. Token counts are read from the end of the reply. Open: for streamed replies, Ollama sends token counts only if the client asks for them (stream_options include_usage); whether the gateway should add that to requests is undecided, since it changes the client's request.
 
 * Feature: infoPage has
   * Spec: GET /modlypass/ serves a public static page explaining what modlypass is, with a link to the repository.
+  * Comment: Implemented 2026-11-28; names no hosts, nodes or users.
 
 * Feature: buildScript has
   * Spec: build.scala in the repository root, run with scala-cli from anywhere inside or outside the repository, checks that Java 21 or later and scala-cli are installed, then runs the commands clean, compile and test (in that order) for all or the named projects, and prints a summary. Without commands it compiles and tests; `scala build.scala -- clean test` builds and tests from a clean state. The exit code is 1 if any step fails. Its argument handling has its own tests.
