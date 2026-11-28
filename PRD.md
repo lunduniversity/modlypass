@@ -186,6 +186,7 @@ lets other people in, and starts when the HPC centre has answered our policy and
   * Feature: infoPage
   * Feature: buildScript
   * Feature: sharedCode
+  * Feature: warmUpRequest
   * Feature: vllmTrial
   * Test: opencodeEndToEnd
   * Test: piEndToEnd
@@ -294,6 +295,12 @@ lets other people in, and starts when the HPC centre has answered our policy and
 
 * Feature: sharedCode has
   * Spec: Code used by more than one of worker, gateway and client lives in common/src. A project includes it with `//> using file ../common/src` and also declares its dependencies. The tests in common/src run in every including project's tests. First content: the protocol messages of PROTOCOL.md.
+
+* Feature: warmUpRequest has
+  * Spec: After loading the model, the worker sends one real chat request with a prompt of a few thousand tokens and discards the reply, before it reports ready. It logs how long the warm-up took.
+  * Why: On 2026-11-28 the first real request after loading took 25 s to the first token, while later requests, also fresh ones of 5,000 to 9,000 tokens, took under a second. Loading with an empty request is not enough.
+
+* Feature: warmUpRequest helps Goal: studentsUseCodingModels
 
 * Feature: vllmTrial has
   * Spec: vLLM serves the same model on a GPU node, and the relay works against it unchanged.
