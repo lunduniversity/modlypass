@@ -50,6 +50,8 @@ LUNARC has answered our policy and access questions. Iteration 1 starts when tho
 
 ## Design decisions
 
+* Comment: Convention for later decisions that compare options against our goals: QOC (Questions, Options, Criteria; MacLean et al., Design Space Analysis, 1991). The Design is the question, each option is a Variant sub-entity, the Goals are the criteria, and Variant helps or hurts Goal relations are the assessments. Candidates: Ollama or vLLM, and backend adapters if the worker supports both. serverLib below predates the convention and keeps its pros and cons as text.
+
 * Design: serverLib has
   * Gist: We choose Jetty 12 for the gateway because it is well maintained and documented, has built-in support for virtual threads, lets us stream replies chunk by chunk with plain blocking code, and serves students' HTTP and workers' WebSocket on one port with flow control.
   * Spec: The gateway needs an HTTP server that streams replies to about 25 students and a WebSocket server for a few workers (see PROTOCOL.md), behind a reverse proxy that terminates TLS, maintained by a small team. Alternatives considered:
