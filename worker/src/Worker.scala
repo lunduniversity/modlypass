@@ -32,7 +32,8 @@ object Worker {
     modelsDir: os.Path = os.home / ".ollama" / "models",
     logFile: os.Path = Worker.stateDir / "ollama.log",
     infoFile: os.Path = Worker.stateDir / "worker.properties",
-    loginHost: Host = "cosmos.lunarc.lu.se"
+    loginHost: Host = "cosmos.lunarc.lu.se",
+    warmUpTokens: Int = 4000
   )
 
   val usage: String =
@@ -45,7 +46,8 @@ object Worker {
       |  --models-dir DIR   OLLAMA_MODELS (default ~/.ollama/models)
       |  --log FILE         Ollama server log (default ~/.local/state/modlypass/ollama.log)
       |  --info FILE        where node and port are written (default ~/.local/state/modlypass/worker.properties)
-      |  --login-host HOST  HPC login node, used in the printed tunnel command (default cosmos.lunarc.lu.se)""".stripMargin
+      |  --login-host HOST  HPC login node, used in the printed tunnel command (default cosmos.lunarc.lu.se)
+      |  --warm-up-tokens N size of the warm-up chat request sent before ready (default 4000, 0 = none)""".stripMargin
 
   // ---------- pure core ----------
 
@@ -75,6 +77,10 @@ object Worker {
       case "--log" => Right(s.copy(logFile = os.Path(value, os.pwd)))
       case "--info" => Right(s.copy(infoFile = os.Path(value, os.pwd)))
       case "--login-host" => Right(s.copy(loginHost = value))
+      case "--warm-up-tokens" =>
+        value.toIntOption.filter(n => n >= 0 && n <= s.contextLength / 2)
+          .toRight(s"--warm-up-tokens must be a number in 0..${s.contextLength / 2}, got $value")
+          .map(n => s.copy(warmUpTokens = n))
       case other => Left(s"unknown option $other\n$usage")
 
   /** Environment for `ollama serve`. OLLAMA_HOST decides both bind address and port. */
@@ -115,6 +121,34 @@ object Worker {
   def tunnelCommand(user: String, node: Host, s: Settings): String =
     if s.bind == "127.0.0.1" then s"ssh -N -L ${s.port}:localhost:${s.port} -J $user@${s.loginHost} $user@$node"
     else s"ssh -N -L ${s.port}:$node:${s.port} $user@${s.loginHost}"
+
+  /** Body of the warm-up request: an OpenAI chat completion whose prompt is roughly `tokens`
+    * tokens of Scala-like filler, asking for a one-word reply. This filler is about 2.25
+    * characters per token (measured with a Qwen tokenizer: 4000 characters gave 1767 tokens).
+    * The first real request after loading a model was slow (25 s to the first token on an A40),
+    * later ones fast; this request takes that cost before any user does. */
+  def warmUpRequest(model: ModelName, tokens: Int): String =
+    val targetChars = tokens * 9 / 4
+    val lines = Iterator.from(1).map(i => s"def step$i(x: Int): Int = x * $i + ${i % 7} // step $i of the warm-up")
+    val code = lines.scanLeft(("", 0)) { case ((_, n), l) => (l, n + l.length + 1) }
+      .drop(1).takeWhile(_._2 <= targetChars).map(_._1).mkString("\n")
+    ujson.Obj(
+      "model" -> model,
+      "stream" -> false,
+      "max_tokens" -> 8,
+      "temperature" -> 0,
+      "messages" -> ujson.Arr(
+        ujson.Obj("role" -> "system", "content" -> "You are a terse assistant."),
+        ujson.Obj("role" -> "user", "content" -> s"Read this Scala code and reply with the single word OK.\n\n$code")
+      )
+    ).render()
+
+  /** Token counts from the `usage` field of an OpenAI chat completion reply. */
+  def usageOf(replyJson: String): Either[String, (promptTokens: Int, completionTokens: Int)] =
+    try
+      val u = ujson.read(replyJson)("usage")
+      Right((promptTokens = u("prompt_tokens").num.toInt, completionTokens = u("completion_tokens").num.toInt))
+    catch case e: Exception => Left(s"no usage in chat reply: ${e.getMessage}")
 
   /** Contents of the info file that tells the gateway side where the worker is. */
   def infoText(node: Host, s: Settings, startedAt: String): String =
@@ -168,6 +202,7 @@ object Worker {
       _ = say(f"model ${s.model} loaded in $loadSeconds%.1f s")
       ps <- Http.get(s"$base/api/ps", Duration.ofSeconds(10))
       share <- gpuShare(ps, s.model)
+      _ <- warmUp(base, s)
     yield share
 
     ready match
@@ -229,6 +264,26 @@ object Worker {
     val body = ujson.Obj("model" -> s.model, "keep_alive" -> s.keepAlive, "stream" -> false).render()
     val t0 = System.nanoTime()
     Http.postJson(s"$base/api/generate", body, Duration.ofMinutes(10)).map(_ => (System.nanoTime() - t0) / 1e9)
+
+  /** Sends the warm-up request through the OpenAI-compatible API, the same path users take.
+    * A failure here means the chat API does not work, so the worker must not report ready. */
+  private def warmUp(base: String, s: Settings): Either[String, Unit] =
+    if s.warmUpTokens == 0 then
+      say("warm-up skipped (--warm-up-tokens 0)")
+      Right(())
+    else
+      say(s"warm-up: chat request of about ${s.warmUpTokens} tokens ...")
+      val t0 = System.nanoTime()
+      for
+        reply <- Http.postJson(s"$base/v1/chat/completions", warmUpRequest(s.model, s.warmUpTokens), Duration.ofMinutes(5))
+          .left.map(e => s"warm-up request failed, so the chat API does not work: $e")
+        seconds = (System.nanoTime() - t0) / 1e9
+        usage = usageOf(reply)
+      yield usage match
+        case Right(u) =>
+          say(f"warm-up done in $seconds%.1f s (${u.promptTokens} prompt tokens, ${u.promptTokens / seconds}%.0f tokens/s)")
+        case Left(_) =>
+          say(f"warm-up done in $seconds%.1f s (no token counts in the reply)")
 
   private def missingModelHint(s: Settings): String =
     s"""model ${s.model} not found in ${s.modelsDir}.

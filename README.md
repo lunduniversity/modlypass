@@ -197,7 +197,7 @@ munit tests:
 
 | Directory | Runs on | What it does | Dependencies |
 |---|---|---|---|
-| `worker/` | HPC GPU node | Starts Ollama, checks the GPU, the port and the model, loads the model, reports how much of it is on the GPU, writes node and port to `~/.local/state/modlypass/worker.properties`, and prints the SSH tunnel command for the gateway host | os-lib, upickle, `common/` |
+| `worker/` | HPC GPU node | Starts Ollama, checks the GPU, the port and the model, loads the model, reports how much of it is on the GPU, sends a warm-up chat request so the first user does not wait for the cold start, writes node and port to `~/.local/state/modlypass/worker.properties`, and prints the SSH tunnel command for the gateway host | os-lib, upickle, `common/` |
 | `gateway/` | gateway host | Streams `/modlypass/v1/*` to an OpenAI-compatible backend; `/modlypass/health` probes the backend; one metadata log line per request; loopback-only | JDK, upickle, `common/` |
 | `client/` | your machine | Dumb terminal chat: reads prompts from stdin, keeps the conversation, prints the streamed reply and the time to first token (`/reset`, `/quit`) | ujson |
 | `common/` | (shared) | Code used by more than one project, included with `//> using file ../common/src`. So far: the worker protocol messages of [`PROTOCOL.md`](PROTOCOL.md) with tests | upickle |

@@ -68,6 +68,30 @@ class WorkerTest extends munit.FunSuite {
     assertEquals(open, "ssh -N -L 11500:cg01:11500 u@login.example")
   }
 
+  test("--warm-up-tokens: default 4000, 0 turns it off, too large or negative is refused") {
+    assertEquals(parseArgs(Nil).toOption.get.warmUpTokens, 4000)
+    assertEquals(parseArgs(Seq("--warm-up-tokens", "0")).toOption.get.warmUpTokens, 0)
+    assert(parseArgs(Seq("--warm-up-tokens", "-1")).left.exists(_.contains("--warm-up-tokens")))
+    assert(parseArgs(Seq("--warm-up-tokens", "40000")).left.exists(_.contains("--warm-up-tokens")))
+  }
+
+  test("warm-up request is a short non-streaming chat completion with a prompt of about the asked size") {
+    val body = ujson.read(warmUpRequest("m:1", 4000))
+    assertEquals(body("model").str, "m:1")
+    assertEquals(body("stream").bool, false)
+    assertEquals(body("max_tokens").num, 8.0)
+    val chars = body("messages").arr.map(_("content").str.length).sum
+    // About 2.25 characters per token for this filler (measured with a Qwen tokenizer).
+    assert(chars > 8500 && chars < 9300, s"prompt has $chars characters, expected about 4000 tokens")
+  }
+
+  test("usageOf reads token counts from a chat reply and reports a missing usage") {
+    val reply = """{"choices":[{"message":{"content":"OK"}}],"usage":{"prompt_tokens":3912,"completion_tokens":2,"total_tokens":3914}}"""
+    assertEquals(usageOf(reply), Right((promptTokens = 3912, completionTokens = 2)))
+    assert(usageOf("""{"choices":[]}""").isLeft)
+    assert(usageOf("not json").isLeft)
+  }
+
   test("info text is key=value lines that java.util.Properties can read") {
     val text = infoText("cg01", Settings(port = 11501), "2026-11-27T10:00:00Z")
     val p = java.util.Properties()

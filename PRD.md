@@ -299,6 +299,7 @@ lets other people in, and starts when the HPC centre has answered our policy and
 * Feature: warmUpRequest has
   * Spec: After loading the model, the worker sends one real chat request with a prompt of a few thousand tokens and discards the reply, before it reports ready. It logs how long the warm-up took.
   * Why: On 2026-11-28 the first real request after loading took 25 s to the first token, while later requests, also fresh ones of 5,000 to 9,000 tokens, took under a second. Loading with an empty request is not enough.
+  * Comment: Implemented (worker option --warm-up-tokens, default 4000, 0 turns it off; a failed warm-up stops the worker). Checked against a local Ollama; still to verify on a GPU node that the first real request is then fast.
 
 * Feature: warmUpRequest helps Goal: studentsUseCodingModels
 
