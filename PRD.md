@@ -197,6 +197,46 @@ listed under it, which are specified further down. Dates are targets, not promis
 * Variant: lockstep hurts Goal: lowOperatingEffort
 * Variant: lockstep hurts Goal: honestAvailability
 
+## Investigations and ideas
+
+Open questions we investigate with measurements before anything is decided. We assume Ollama, because it is not known if or when vLLM will be available.
+
+* Issue: contextSize has
+  * Spec: Investigate how long a conversation each user can have, and how many conversations one GPU can hold at once, with Ollama on a 48 GB A40.
+  * Why: Besides how smart the model is, context size is what limits agentic coding most: a coding agent sends the whole conversation, files and tool output included, on every turn.
+  * Comment: What we know so far: qwen3-coder:30b supports 256k; we run it at 64k, which used about 25 GB in total (measured 2026-11-27). Ollama reserves GPU memory for every parallel slot at the full context length. Estimated from the model's layout, not yet measured: weights about 19 GB, each 64k slot about 6 GB with a 16-bit KV cache, so about 29 GB is left for slots.
+  * Idea: ctx128kQuantized has
+    * Spec: 128k context with an 8-bit KV cache (OLLAMA_FLASH_ATTENTION=1, OLLAMA_KV_CACHE_TYPE=q8_0), which halves the cache, and 2 to 4 parallel slots.
+    * Comment: About 6 GB per slot if the estimate holds. The quality loss of an 8-bit KV cache is said to be small; to be checked with real coding tasks.
+  * Idea: ctx256kOneSlot has
+    * Spec: The model's full 256k context in one slot.
+    * Comment: Might fit at 8-bit, but one long conversation would block everyone else, and a very long prompt takes long before the first token.
+  * Idea: vllmPool has
+    * Spec: If vLLM becomes available: one memory pool for all requests, where each request takes only what its tokens use, so a high maximum per request and many short conversations can share the GPU.
+
+* Idea: ctx256kOneSlot hurts Goal: fairSharing
+* Idea: vllmPool helps Goal: fairSharing
+* Idea: qwen38Dense hurts Goal: fairSharing
+
+* Issue: smarterModel has
+  * Spec: Investigate whether a newer open coding model gives a better trade-off than qwen3-coder:30b on a 48 GB A40 with Ollama: better at agentic coding with tool calls, at least as long a usable context, and fast enough for many users at once.
+  * Why: How smart the model is limits what students can do with a coding agent.
+  * Comment: Models where only a few billion parameters are active per token (mixture of experts) are much faster for many users than dense models of the same size. A clearly larger model probably needs an 80 GB GPU.
+  * Comment: Candidates from a survey of the Ollama library and Hugging Face on 2026-11-28. Sizes and context lengths are from the Ollama library pages; benchmark numbers are each vendor's own, from different test setups, so they are only a rough guide. Nothing is measured yet. Baseline: qwen3-coder:30b, 30B with 3B active, 19 GB, 256k, SWE-bench Verified about 52 (third-party run).
+  * Idea: qwen36Coding has
+    * Spec: qwen3.6:35b-a3b-coding: 35B with 3B active, about 23 GB at 4-bit, 256k context, tool calls in Ollama, Apache-2.0. Reports SWE-bench Verified 73.4.
+    * Comment: The safest step up: same speed profile as today and the same model family, so tool calls should work as before. Hybrid attention may also make long contexts cheaper (to measure).
+  * Idea: flint40b has
+    * Spec: flint:40b: about 40B with 2.5B active, about 23 GB, 256k context, tool calls, Apache-2.0. Reports SWE-bench Verified 74.2.
+    * Comment: Released October 2026; no independent results yet.
+  * Idea: inkling2Mini has
+    * Spec: inkling-2-mini:26b-a5b: 26B with about 5B active, about 20 GB, 1M context, tool calls, Apache-2.0. Reports SWE-bench Verified 79.2.
+    * Comment: Very new. Built for 4-bit floating-point hardware that the A40 lacks, so check speed and quality of the Ollama build on an A40.
+  * Idea: qwen38Dense has
+    * Spec: qwen3.8:27b: 27B dense, about 18 GB, 256k context, tool calls, Apache-2.0. Reports the highest coding scores of the candidates that fit (Terminal-Bench 2.1 73.0).
+    * Comment: Dense, so about nine times more work per token than a 3B-active model: likely too slow for a whole class, but perhaps a smart option with few slots.
+  * Comment: Also seen: nemotron-3.5-lightning:30b (3B active, 1M context, but about the same SWE-bench score as the baseline), muse-glimmer:30b and ornith:35b (too little information). Too large for an A40: qwen3-coder-next (52 GB) and the larger flagship models.
+
 ## Releases
 
 * Release: iteration0 has
@@ -222,10 +262,13 @@ listed under it, which are specified further down. Dates are targets, not promis
   * Feature: sharedCode
   * Feature: warmUpRequest
   * Feature: vllmTrial
+  * Feature: ollamaTuning
   * Test: opencodeEndToEnd
   * Test: piEndToEnd
   * Test: baselineMeasurements
   * Test: nodeReachesGateway
+  * Test: longContextLatency
+  * Test: quantizedKvCache
 
 * Release: iteration2 has
   * Gist: The worker connects out: the worker in the GPU job connects to the gateway over WebSocket as specified in PROTOCOL.md, so the gateway no longer needs an SSH tunnel into the HPC centre.
@@ -247,6 +290,8 @@ listed under it, which are specified further down. Dates are targets, not promis
   * Feature: fairQueue
   * Feature: perKeyUsage
   * Test: twoClientsConcurrently
+  * Test: parallelSlots
+  * Test: modelComparison
 
 * Release: coursePilot has
   * Gist: Ready for about 25 students in study period 3 (January to March 2027).
@@ -343,6 +388,11 @@ listed under it, which are specified further down. Dates are targets, not promis
   * Spec: vLLM serves the same model on a GPU node, and the relay works against it unchanged.
   * Comment: Stretch goal, whenever vLLM is available. Needed before the course to judge capacity. A vLLM module has been requested from the HPC centre; the official image via Apptainer is the fallback. On a 48 GB A40 the model must be 4-bit quantized (AWQ or GPTQ); full precision does not fit.
 
+* Feature: ollamaTuning has
+  * Spec: Worker options for the Ollama settings the context tests vary: number of parallel slots (OLLAMA_NUM_PARALLEL), KV cache type (OLLAMA_KV_CACHE_TYPE, which needs OLLAMA_FLASH_ATTENTION=1), next to the existing --ctx and --model. The worker prints the settings and the GPU memory in use after the warm-up.
+  * Why: The investigation Issue: contextSize needs several settings per GPU job without editing code.
+
+* Feature: ollamaTuning relatesTo Issue: contextSize
 * Feature: clientTunnel requires Feature: loopbackOnlyRelay
 * Feature: metadataLog helps Goal: privacy
 * Feature: metadataLog helps Goal: fairSharing
@@ -365,6 +415,15 @@ listed under it, which are specified further down. Dates are targets, not promis
   * Why: Iteration 2 assumes that GPU nodes can open connections to the gateway host; nothing has tested that yet.
   * Comment: Passed 2026-11-28 from an A40 node at LUNARC.
 
+* Test: longContextLatency has
+  * Spec: With --ctx 131072, measure time to first token and tokens per second for prompts of about 8k, 32k, 64k and 100k tokens, for the first request and for a follow-up that repeats the same conversation plus one turn. Record GPU memory with nvidia-smi.
+  * Why: Shows whether long contexts are usable for students in practice, and how much Ollama's reuse of a computed prefix saves on the next turn of an agent.
+
+* Test: quantizedKvCache has
+  * Spec: Run longContextLatency again with OLLAMA_KV_CACHE_TYPE=q8_0, then do the opencodeEndToEnd task with a long conversation. Compare GPU memory, speed and whether the task still succeeds.
+
+* Test: longContextLatency relatesTo Issue: contextSize
+* Test: quantizedKvCache relatesTo Issue: contextSize
 * Test: nodeReachesGateway verifies Feature: reverseWorker
 * Test: opencodeEndToEnd verifies Goal: studentsUseCodingModels
 * Test: piEndToEnd verifies Design: clientApi
@@ -442,6 +501,18 @@ listed under it, which are specified further down. Dates are targets, not promis
   * Spec: Two OpenCode instances with different keys work at the same time. Neither is blocked for long, a request without a valid key is refused with 401, and usage is reported per key.
 
 * Test: twoClientsConcurrently verifies Goal: fairSharing
+
+* Test: parallelSlots has
+  * Spec: With OLLAMA_NUM_PARALLEL 1, 2 and 4 at the context length chosen from longContextLatency, run 1 to 4 scripted agent-like clients at the same time and record GPU memory, time to first token, tokens per second per client, and how often a client's earlier prefix is still reused.
+  * Why: Shows how many students one A40 serves well with Ollama, and gives the numbers for ollamaTooSlowForClass.
+
+* Test: modelComparison has
+  * Spec: Two or three candidate models from Issue: smarterModel and qwen3-coder:30b as the baseline do the same small set of OpenCode tasks with tool calls on an A40. Record whether each task succeeds, the number of turns, speed and GPU memory.
+  * Comment: Can run as soon as there is a GPU job; it does not need keys. Listed here so the result is known before the course pilot.
+
+* Test: parallelSlots relatesTo Issue: contextSize
+* Test: parallelSlots relatesTo Risk: ollamaTooSlowForClass
+* Test: modelComparison relatesTo Issue: smarterModel
 
 ## Course pilot (sketch)
 
