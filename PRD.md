@@ -306,6 +306,7 @@ lets other people in, and starts when the HPC centre has answered our policy and
 
 * Test: opencodeEndToEnd has
   * Spec: OpenCode on the teacher's laptop, configured through clientTunnel as an OpenAI-compatible provider, completes a small coding task that needs tool calls (read a file, edit it, run a command), with replies streaming visibly.
+  * Comment: Passed 2026-11-28 on an A40: file, edit and shell tools worked. First request of a session 25 s to first token (large system prompt and tool definitions), later turns about 0.4 s. Set the model's context limit in OpenCode's config to the model server's context length, or OpenCode assumes a much larger one.
 
 * Test: piEndToEnd has
   * Spec: The same task with the Pi coding agent, configured as a custom provider with api openai-completions, as a second client of the same API.
@@ -317,6 +318,7 @@ lets other people in, and starts when the HPC centre has answered our policy and
 * Test: nodeReachesGateway has
   * Spec: From a GPU node in a running job, a plain HTTP request to a throwaway server on an open port of the gateway host gets an answer. A timeout means something blocks connections from GPU nodes to the gateway host.
   * Why: Iteration 2 assumes that GPU nodes can open connections to the gateway host; nothing has tested that yet.
+  * Comment: Passed 2026-11-28 from an A40 node at LUNARC.
 
 * Test: nodeReachesGateway verifies Feature: reverseWorker
 * Test: opencodeEndToEnd verifies Goal: studentsUseCodingModels
