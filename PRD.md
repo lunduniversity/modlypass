@@ -120,6 +120,27 @@ lets other people in, and starts when the HPC centre has answered our policy and
 * Design: serverLib helps Goal: lowOperatingEffort
 * Design: serverLib helps Goal: studentsUseCodingModels
 
+* Design: buildTool has
+  * Gist: The projects are plain scala-cli projects, built and tested by our own small script build.scala, run with scala-cli; no sbt or Mill.
+  * Why: Four small projects need compile, test and clean, and later a runnable jar, which scala-cli already provides (package --assembly). A Scala script keeps argument and error handling testable, unlike bash, and stays in the toolchain the projects already use, also on the HPC login node.
+  * Variant: bashScript has
+    * Spec: build.sh with arguments for parts or all.
+    * Comment: Instant start, but argument and error handling grow messy, and bash complexity is what we want to avoid.
+  * Variant: scalaCliScript has
+    * Spec: build.scala, a scala-cli program using os-lib, with commands clean, compile and test and optional project names. (chosen)
+    * Comment: Named build.scala, not build.sc, which Mill and Metals take for a Mill build file. Neither sbt (build.sbt, project/) nor Mill (build.mill) reads build.scala.
+  * Variant: sbt has
+    * Spec: An sbt multi-project build with plugins for packaging.
+    * Comment: Strongest packaging and plugin ecosystem, but slow to start, needs a project/ directory and plugins, and would move dependencies out of the scala-cli projects. Worth it only for published libraries, a Scala.js front end or many interdependent modules.
+  * Variant: mill has
+    * Spec: A Mill build.
+    * Comment: Not familiar to the teacher.
+
+* Variant: scalaCliScript helps Goal: lowOperatingEffort
+* Variant: bashScript hurts Goal: lowOperatingEffort
+* Variant: sbt hurts Goal: lowOperatingEffort
+* Variant: mill hurts Goal: lowOperatingEffort
+
 * Design: protocolEvolution has
   * Gist: The worker protocol has a version that gateway and worker negotiate when they connect; fields may be added with safe defaults without a new version. The rules are in PROTOCOL.md (Versioning and evolution).
   * Why: The gateway and the workers are upgraded at different times. A worker in a batch job may run an older version for a day after the gateway has been upgraded, and restarting jobs costs queue time.
@@ -266,7 +287,8 @@ lets other people in, and starts when the HPC centre has answered our policy and
   * Spec: GET /modlypass/ serves a public static page explaining what modlypass is, with a link to the repository.
 
 * Feature: buildScript has
-  * Spec: build.sc in the repository root, a scala-cli script using os-lib, checks that Java 21 or later and scala-cli are installed, then compiles and tests every project and prints a summary. The exit code is 1 if anything fails. Run it with `scala build.sc`, or `scala build.sc -- worker client` for some projects.
+  * Spec: build.scala in the repository root, run with scala-cli from anywhere inside or outside the repository, checks that Java 21 or later and scala-cli are installed, then runs the commands clean, compile and test (in that order) for all or the named projects, and prints a summary. Without commands it compiles and tests; `scala build.scala -- clean test` builds and tests from a clean state. The exit code is 1 if any step fails. Its argument handling has its own tests.
+  * Comment: Later: a package command for runnable jars (scala-cli package --assembly). See Design: buildTool.
 
 * Feature: sharedCode has
   * Spec: Code used by more than one of worker, gateway and client lives in common/src. A project includes it with `//> using file ../common/src` and also declares its dependencies. The tests in common/src run in every including project's tests. First content: the protocol messages of PROTOCOL.md.

@@ -202,8 +202,10 @@ munit tests:
 | `client/` | your machine | Dumb terminal chat: reads prompts from stdin, keeps the conversation, prints the streamed reply and the time to first token (`/reset`, `/quit`) | ujson |
 | `common/` | (shared) | Code used by more than one project, included with `//> using file ../common/src`. So far: the worker protocol messages of [`PROTOCOL.md`](PROTOCOL.md) with tests | upickle |
 
-`scala build.sc` in the repository root checks that Java 21+ and scala-cli are installed, then
-compiles and tests all projects and prints a summary (`scala build.sc -- worker client` for some).
+`scala build.scala` in the repository root checks that Java 21+ and scala-cli are installed, then
+compiles and tests all projects and prints a summary. `scala build.scala -- clean test` starts
+from a clean state; `scala build.scala -- test worker client` tests some projects; `-- help` lists
+the commands. No sbt or Mill (reasons in `Design: buildTool` in [`PRD.md`](PRD.md)).
 
 Settings live in `~/.config/modlypass/settings.conf` (`KEY=value` lines), shared by all parts:
 
@@ -251,7 +253,7 @@ The iterations and their features are in [`PRD.md`](PRD.md); this is the short v
 - [ ] **Iteration 1, one user with OpenCode:** OpenCode (and Pi) on the teacher's laptop doing
       real coding work with tool calls through the gateway; metadata log file; info page;
       baseline measurements with long prompts; vLLM trial when available.
-  - [x] `scala build.sc` and shared code in `common/`.
+  - [x] `scala build.scala` and shared code in `common/`.
 - [ ] **Iteration 2, the worker connects out:** [`PROTOCOL.md`](PROTOCOL.md) (reviewed; messages
       implemented and tested), WebSocket transport, Jetty 12 in the gateway, worker tokens, HTTPS
       through the department's nginx, Slurm job script.
