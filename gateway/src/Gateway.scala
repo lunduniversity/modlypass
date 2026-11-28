@@ -20,7 +20,8 @@ import com.sun.net.httpserver.{HttpExchange, HttpServer}
 
 object Gateway {
 
-  val Version = "0.2.0"
+  /** Development versions are 0.0.x until 0.1.0-alpha; see the Roadmap in PRD.md. */
+  val Version = "0.0.2"
   val Prefix = "/modlypass"
   val RelayPrefix = s"$Prefix/v1/"
   val RepoUrl = "https://github.com/lunduniversity/modlypass"

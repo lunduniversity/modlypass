@@ -246,6 +246,10 @@ project ICCIS (Interactive Code Generation for Students at LTH).
 ## Roadmap
 
 The iterations and their features are in [`PRD.md`](PRD.md); this is the short version.
+Versions: 0.0.x while iterations 0 to 2 are built (teacher only), **0.1.0-alpha** when others
+can test (iteration 3, target 14 December 2026, demo for the HPC centre), 0.x.0 after each round
+of testing, and **1.0.0** for the students (target 11 January 2027; the course starts on 18
+January 2027 and students get their keys at the first lecture).
 
 - [x] [`PRD.md`](PRD.md) in reqT-lang: goals, design decisions, iterations, features, tests, risks.
 - [x] **Iteration 0, minimal viable gateway** (2026-11-27): dumb chat client on a laptop → gateway

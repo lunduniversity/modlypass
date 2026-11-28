@@ -8,6 +8,40 @@ Work is planned in small iterations, each ending with something that works end t
 Iterations 0 to 2 involve only the teacher and need no answers from the HPC centre. Iteration 3
 lets other people in, and starts when the HPC centre has answered our policy and access questions.
 
+## Roadmap
+
+Versions follow [semantic versioning](https://semver.org). Before 1.0.0 nothing is promised to
+users; 1.0.0 is the version students get. Each version release below contains the iterations
+listed under it, which are specified further down. Dates are targets, not promises.
+
+* Release: devVersions has
+  * Gist: Versions 0.0.x, for the teacher only, while the parts are built and proven one by one.
+  * Release: iteration0
+  * Release: iteration1
+  * Release: iteration2
+
+* Release: alphaVersion has
+  * Gist: Version 0.1.0-alpha, the first version that other people can test: the worker connects out, personal API keys, fair sharing between keys, reachable over HTTPS.
+  * Release: iteration3
+  * Comment: Target: before 14 December 2026 at 13:15, for a live demo from the teacher's laptop at a meeting with the HPC centre. Using it with students needs the HPC centre's answer on indirect use (Risk: studentUseNotAllowed).
+
+* Release: testedVersions has
+  * Gist: Versions 0.2.0, 0.3.0 and so on, one per round of testing with colleagues and volunteers, adding what the course needs and fixing what the tests find.
+  * Release: coursePilot
+  * Comment: Target: from 14 December 2026 to 8 January 2027 (Christmas holidays in between), including at least one test with about ten people at once.
+
+* Release: stableVersion has
+  * Gist: Version 1.0.0, ready for the students of the course: tested under load, with budgets, student messages and a getting-started page.
+  * Comment: Target: 11 January 2027. The course starts on Monday 18 January 2027; students get their keys by e-mail or on paper at the first lecture at 15:00 that day, before the project kickoff later that week.
+  * Issue: contrib has
+    * Spec: Before students see the repository: a CONTRIBUTING.md telling students how to report problems and contribute (issues, pull requests, how to build and test with build.scala), a code of conduct, and a CONTRIBUTORS.md listing who has contributed.
+    * Why: Students in the course may want to improve the tool they use, which is good for them and for the project.
+
+* Release: devVersions precedes Release: alphaVersion
+* Release: alphaVersion precedes Release: testedVersions
+* Release: testedVersions precedes Release: stableVersion
+* Release: stableVersion precedes Release: later
+
 ## Context
 
 * Product: modlypass has
@@ -227,6 +261,7 @@ lets other people in, and starts when the HPC centre has answered our policy and
 * Release: later has
   * Gist: Ideas kept for after the pilot, not scheduled.
   * Feature: moreClientApis
+  * Feature: decisionModels
 
 * Release: iteration0 precedes Release: iteration1
 * Release: iteration1 precedes Release: iteration2
@@ -450,6 +485,15 @@ lets other people in, and starts when the HPC centre has answered our policy and
   * Comment: First check which of these Ollama and vLLM serve well enough with our model. See Design: clientApi.
 
 * Feature: moreClientApis requires Feature: apiKeys
+
+* Feature: decisionModels has
+  * Spec: Students can also use an open decision model, which answers typed questions about JSON state (choose one option, yes or no, or a score, with probabilities) instead of chatting, for example to classify requirements. Open examples are listed in Pi's documentation as served by llama.cpp's System One endpoint (/v1/systemone), which Ollama and vLLM do not provide.
+  * Comment: Probably fits on the same GPU next to the coding model, as a second model server (llama.cpp) on another port: an A40 has 48 GB and the coding model with 64k context uses about 25 GB. The worker then runs two model servers and sends each request to the right one by path or model name, and the gateway relays /v1/systemone. First check the open models' sizes and licences. Used by Pi through codemode scripts and extensions; OpenCode does not use them.
+  * Why: Typed decisions with probabilities suit requirements engineering tasks such as classifying or prioritising requirements.
+  * Comment: An option to investigate: run the small decision model on a separate machine, such as a laptop with a 6 GB GPU, and keep the HPC GPU for the coding model. Two models on one A40 is probably faster and simpler, but the A40's memory may be wanted for a coding model larger than qwen3-coder:30b.
+
+* Feature: decisionModels requires Feature: apiKeys
+* Feature: decisionModels helps Goal: studentsUseCodingModels
 
 ## Risks
 
