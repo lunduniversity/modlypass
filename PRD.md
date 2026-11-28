@@ -310,6 +310,7 @@ lets other people in, and starts when the HPC centre has answered our policy and
 
 * Test: piEndToEnd has
   * Spec: The same task with the Pi coding agent, configured as a custom provider with api openai-completions, as a second client of the same API.
+  * Comment: Passed 2026-11-28 on an A40: write and bash tools, all instructions followed. First request (about 5,000 tokens) had its first token after 0.7 s, so OpenCode's slow first request was most likely a cold start, not prompt size. Set contextWindow and maxTokens for the model in Pi's models.json.
 
 * Test: baselineMeasurements has
   * Spec: Record time to first token and tokens per second for a short prompt and for a prompt near 32k tokens, GPU memory use, and model load time. These numbers set the capacity assumptions for later iterations.
