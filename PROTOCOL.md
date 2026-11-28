@@ -23,26 +23,28 @@ coding agent ──HTTPS──▶ gateway ◀──WebSocket (wss)── worker 
   outside the allowed ranges gives `403`, and no socket is opened.
 - Every message is one UTF-8 **text frame** holding one JSON object. The field `type` says which
   message it is. Binary frames are a protocol error.
-- Unknown fields are ignored, so a newer peer may add fields without breaking an older one.
-  An unknown `type` is a protocol error.
+- Unknown fields are ignored and an unknown `type` is a protocol error; see
+  [Versioning and evolution](#versioning-and-evolution).
 
 ## Messages
 
 Request ids are positive integers chosen by the gateway, unique within one connection.
+Fields are required unless a default is given in the tables. Every field is always written,
+also when it has its default value.
 
 ### Gateway → worker (`ToWorker`)
 
 | `type` | Fields | Meaning |
 |---|---|---|
-| `welcome` | `workerId` (string) | The `hello` was accepted. Requests may follow. |
-| `request` | `id`, `method` (string), `path` (string), `body` (JSON, `null` for none) | Forward this request to the model server. `path` starts with `/v1/`. |
+| `welcome` | `workerId` (string), `protocol` (int) | The `hello` was accepted, and this is the protocol version both sides use from now on. Requests may follow. |
+| `request` | `id`, `method` (string), `path` (string), `body` (JSON, default `null` = no body) | Forward this request to the model server. `path` starts with `/v1/`. |
 | `cancel` | `id` | The client went away. Stop the request and send nothing more for it. |
 
 ### Worker → gateway (`ToGateway`)
 
 | `type` | Fields | Meaning |
 |---|---|---|
-| `hello` | `protocol` (int), `model` (string), `node` (string), `gpu` (string), `slots` (int) | First message. `slots` is how many requests the worker takes at once. |
+| `hello` | `protocol` (int), `model` (string), `node` (string), `gpu` (string), `slots` (int, default 1) | First message. `protocol` is the highest version the worker speaks. `slots` is how many requests the worker takes at once. |
 | `start` | `id`, `status` (int), `contentType` (string) | The model server answered with this status and content type. Sent once, before any `chunk`. |
 | `chunk` | `id`, `data` (string) | The next piece of the response body, passed on unchanged (for streaming: server-sent-event lines). |
 | `end` | `id` | The response body is complete. |
@@ -55,7 +57,7 @@ show them.
 
 ```json
 {"type":"hello","protocol":1,"model":"qwen3-coder:30b","node":"gpu07","gpu":"NVIDIA A100-PCIE-40GB","slots":4}
-{"type":"welcome","workerId":"w1"}
+{"type":"welcome","workerId":"w1","protocol":1}
 {"type":"request","id":17,"method":"POST","path":"/v1/chat/completions","body":{"model":"qwen3-coder:30b","stream":true,"messages":[{"role":"user","content":"Hi"}]}}
 {"type":"request","id":18,"method":"GET","path":"/v1/models","body":null}
 {"type":"start","id":17,"status":200,"contentType":"text/event-stream"}
@@ -80,10 +82,10 @@ sequenceDiagram
     else accepted
         G-->>W: 101 Switching Protocols
         W->>G: hello {protocol, model, node, gpu, slots}
-        alt protocol version not supported
+        alt no protocol version in common
             G-->>W: close 4000
         else ok
-            G->>W: welcome {workerId}
+            G->>W: welcome {workerId, protocol}
             Note over G: worker counts as available
         end
     end
@@ -208,7 +210,34 @@ sequenceDiagram
 7. Neither side logs message contents (prompts, code, replies). Logs hold ids, sizes, times and
    status codes only.
 
-### Close codes
+## Versioning and evolution
+
+The gateway and the workers are upgraded at different times: a worker in a batch job may keep
+running an older version for a day after the gateway has been upgraded. These rules let them
+keep working together.
+
+1. **Version negotiation.** `hello.protocol` is the highest version the worker speaks. The
+   gateway supports a range of versions. It answers with `welcome.protocol`, the lower of the
+   worker's version and its own highest, or closes with 4000 if the worker's version is below
+   its range. A worker that cannot speak the version in `welcome` closes with 4000. Both sides
+   then use only the messages and fields of that version.
+2. **Compatible changes keep the version.** A new field may be added to an existing message
+   without a new version, if it has a default value that is correct for a sender that does not
+   know the field. An older receiver ignores the field; a newer receiver uses the default when
+   the field is missing.
+3. **Everything else needs a new version:** a new message type, removing or renaming a field,
+   changing a field's type or meaning, or adding a field without a safe default.
+4. **Unknown fields are ignored. Unknown message types are a protocol error** (close 1002).
+   After negotiation neither side sends a type the other does not know, so an unknown type is a
+   bug that should be visible.
+5. **All fields are always written,** also when they have their default value, so the JSON on
+   the wire shows everything and does not depend on both sides having the same defaults.
+6. **Transition.** The gateway supports the current version and the one before, at least until
+   all running workers have been restarted.
+7. **Compatibility tests.** The examples of every version that the gateway still supports stay
+   in the test suite and are decoded by the current code.
+
+## Close codes
 
 | Code | Meaning |
 |---|---|
@@ -217,14 +246,16 @@ sequenceDiagram
 | 1002 | Protocol error: bad JSON, unknown `type`, binary frame, message out of order. |
 | 1008 | Policy violation, for example no `hello` in time. |
 | 1009 | Message too big. |
-| 4000 | Protocol version not supported; the reason text names the versions the gateway accepts. |
+| 4000 | No protocol version in common; the reason text names the versions the gateway accepts. |
 
 ## Scala data model
 
 Both sides share one source file, `protocol/Protocol.scala`, with one enum per direction so that
 the compiler stops a side from sending the other side's messages. Wire names are given
-explicitly with `@key`, so renaming a Scala case cannot change the protocol. Tests check every
-example above in both directions.
+explicitly with `@key`, so renaming a Scala case cannot change the protocol. Defaults in the
+Scala code are exactly the defaults in the tables above, and the enums are configured to write
+fields that have their default value (rule 5). Tests check every example above in both
+directions.
 
 ```scala
 import upickle.default.*
@@ -236,13 +267,13 @@ object Protocol {
 
   @key("type")
   enum ToWorker derives ReadWriter:
-    @key("welcome") case Welcome(workerId: String)
-    @key("request") case Request(id: RequestId, method: String, path: String, body: ujson.Value)
+    @key("welcome") case Welcome(workerId: String, protocol: Int)
+    @key("request") case Request(id: RequestId, method: String, path: String, body: ujson.Value = ujson.Null)
     @key("cancel")  case Cancel(id: RequestId)
 
   @key("type")
   enum ToGateway derives ReadWriter:
-    @key("hello")  case Hello(protocol: Int, model: String, node: String, gpu: String, slots: Int)
+    @key("hello")  case Hello(protocol: Int, model: String, node: String, gpu: String, slots: Int = 1)
     @key("start")  case Start(id: RequestId, status: Int, contentType: String)
     @key("chunk")  case Chunk(id: RequestId, data: String)
     @key("end")    case End(id: RequestId)

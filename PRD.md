@@ -83,6 +83,28 @@ LUNARC has answered our policy and access questions. Iteration 1 starts when tho
 * Design: serverLib helps Goal: lowOperatingEffort
 * Design: serverLib helps Goal: studentsUseCodingModels
 
+* Design: protocolEvolution has
+  * Gist: The worker protocol has a version that gateway and worker negotiate when they connect; fields may be added with safe defaults without a new version. The rules are in PROTOCOL.md (Versioning and evolution).
+  * Why: The gateway and the workers are upgraded at different times. A worker in a batch job may run an older version for a day after the gateway has been upgraded, and restarting jobs costs queue time.
+  * Variant: negotiatedVersion has
+    * Spec: hello carries the worker's highest version, welcome the version both use. Additive fields with defaults need no new version; anything else does. Unknown message types are errors. (chosen)
+  * Variant: capabilityList has
+    * Spec: hello lists named features and each side only uses features both have.
+    * Comment: More flexible but more to test; with one teacher deploying both sides a single number is enough.
+  * Variant: ignoreUnknownTypes has
+    * Spec: No version; receivers skip message types they do not know.
+    * Comment: A worker that ignores a message it must obey, such as cancel, would fail silently.
+  * Variant: lockstep has
+    * Spec: No version; gateway and workers are always upgraded together.
+    * Comment: Forces restarting every running job at each gateway upgrade.
+
+* Variant: negotiatedVersion helps Goal: lowOperatingEffort
+* Variant: negotiatedVersion helps Goal: honestAvailability
+* Variant: capabilityList hurts Goal: lowOperatingEffort
+* Variant: ignoreUnknownTypes hurts Goal: honestAvailability
+* Variant: lockstep hurts Goal: lowOperatingEffort
+* Variant: lockstep hurts Goal: honestAvailability
+
 ## Releases
 
 * Release: iteration0 has
@@ -207,7 +229,7 @@ LUNARC has answered our policy and access questions. Iteration 1 starts when tho
   * Why: The SSH tunnel needs the teacher's 2FA on every reconnect and dies when the job ends. Suggested by the HPC centre.
 
 * Feature: workerProtocol has
-  * Spec: JSON messages over WebSocket as specified in PROTOCOL.md: one message type per direction, request ids, streamed chunks, cancel, heartbeat, close codes. Both sides share one Scala source for the messages.
+  * Spec: JSON messages over WebSocket as specified in PROTOCOL.md: separate message types per direction, request ids, streamed chunks, cancel, heartbeat, close codes, negotiated version. Both sides share one Scala source for the messages.
   * Comment: The gateway moves from the JDK HTTP server to Jetty 12 so that students' HTTP and workers' WebSocket share one server and one port.
 
 * Feature: workerTokens has
