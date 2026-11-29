@@ -481,7 +481,7 @@ Open questions we investigate with measurements before anything is decided. We a
 
 * Feature: concurrencyUtils has
   * Spec: Thin Scala wrappers in common/src/Concurrent.scala around the JDK's concurrency classes, only those the gateway and worker use: start a virtual thread; a first-in-first-out queue with a maximum size (an add that can be refused) and a take with a time limit; a concurrent key-value map; a counter. The JDK objects stay private inside the wrappers.
-  * Comment: Adapted from the Concurrent object in the teacher's snackomaten project. The fair queue of iteration 3 is one such queue per key, served in turn, rather than a priority heap, because a key's share changes while its requests wait.
+  * Comment: Adapted from an earlier Apache-2.0 project, credited in the source file. The fair queue of iteration 3 is one such queue per key, served in turn, rather than a priority heap, because a key's share changes while its requests wait.
 
 * Feature: serverFacade has
   * Spec: A thin Scala facade in gateway/src/Server.scala over Jetty 12 with only what the gateway uses: routes for GET and POST, a reply that can be streamed in pieces, a WebSocket endpoint with handlers for open, text and close, the client's address and the request headers as plain Scala values, start and stop. Handlers run on virtual threads. No Jetty types outside this file.

@@ -62,10 +62,10 @@ class WorkerTest extends munit.FunSuite {
   }
 
   test("tunnel command: jump to the node when bound to localhost, else via the login node") {
-    val local = tunnelCommand("u", "cg01", Settings(bind = "127.0.0.1", port = 11500, loginHost = "login.example"))
-    assertEquals(local, "ssh -N -L 11500:localhost:11500 -J u@login.example u@cg01")
-    val open = tunnelCommand("u", "cg01", Settings(bind = "0.0.0.0", port = 11500, loginHost = "login.example"))
-    assertEquals(open, "ssh -N -L 11500:cg01:11500 u@login.example")
+    val local = tunnelCommand("u", "node01", Settings(bind = "127.0.0.1", port = 11500, loginHost = "login.example"))
+    assertEquals(local, "ssh -N -L 11500:localhost:11500 -J u@login.example u@node01")
+    val open = tunnelCommand("u", "node01", Settings(bind = "0.0.0.0", port = 11500, loginHost = "login.example"))
+    assertEquals(open, "ssh -N -L 11500:node01:11500 u@login.example")
   }
 
   test("--warm-up-tokens: default 4000, 0 turns it off, too large or negative is refused") {
@@ -93,10 +93,10 @@ class WorkerTest extends munit.FunSuite {
   }
 
   test("info text is key=value lines that java.util.Properties can read") {
-    val text = infoText("cg01", Settings(port = 11501), "2026-11-27T10:00:00Z")
+    val text = infoText("node01", Settings(port = 11501), "2026-11-27T10:00:00Z")
     val p = java.util.Properties()
     p.load(java.io.StringReader(text))
-    assertEquals(p.getProperty("node"), "cg01")
+    assertEquals(p.getProperty("node"), "node01")
     assertEquals(p.getProperty("port"), "11501")
     assertEquals(p.getProperty("startedAt"), "2026-11-27T10:00:00Z")
   }

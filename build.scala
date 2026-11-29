@@ -1,5 +1,7 @@
 //> using scala 3.10.1
-//> using jvm 21
+//> using jvm 25
+//> using options -experimental
+//> using javaOpt --sun-misc-unsafe-memory-access=allow
 //> using dep com.lihaoyi::os-lib:0.11.10
 //> using test.dep org.scalameta::munit:1.3.6
 
@@ -26,6 +28,8 @@ object Build {
     Project("client", List("client")),
     Project("build", List("build.scala", "build.test.scala")),
   )
+  /** The Java on PATH, checked before anything runs. The projects themselves run on the JVM their
+    * `using jvm` directive names (25), which scala-cli downloads when needed. */
   val MinJava = 21
 
   val usage: String =

@@ -4,6 +4,7 @@
 // the model name and token counts.
 //
 //   scala run gateway -- [--bind 127.0.0.1|0.0.0.0] [--port N] [--backend URL] [--log FILE] [--config FILE]
+//   scala run gateway -- worker-key new NAME | worker-key list | worker-key revoke NAME [--keys FILE]
 //
 // Settings: command line > config file (~/.config/modlypass/settings.conf, KEY=value) > defaults.
 // Security (iterations 0 to 2): listens on 127.0.0.1 by default. With --bind 0.0.0.0 (so that
@@ -215,6 +216,19 @@ object Gateway {
     HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).version(HttpClient.Version.HTTP_1_1).build()
 
   def run(args: Seq[String]): Unit =
+    KeyStore.parseAdmin(args) match
+      case Some(Left(msg)) =>
+        System.err.println(msg)
+        sys.exit(1)
+      case Some(Right(cmd)) =>
+        KeyStore.runAdmin(cmd.admin, cmd.file) match
+          case Right(lines) => lines.foreach(println)
+          case Left(msg) =>
+            System.err.println(s"[gateway] $msg")
+            sys.exit(1)
+      case None => runServer(args)
+
+  private def runServer(args: Seq[String]): Unit =
     val settings = for
       parsed <- parseArgs(args)
       file <- readConfig(parsed.configFile)
