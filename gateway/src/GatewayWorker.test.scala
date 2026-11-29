@@ -12,12 +12,30 @@ class GatewayWorkerTest extends munit.FunSuite {
 
   val http: HttpClient = HttpClient.newHttpClient()
 
+  /** The worker key of the gateway listening on each port (each test gateway has its own store). */
+  val keys = Concurrent.KeyValueStore[Int, (key: String, store: java.nio.file.Path)]()
+
+  def builder(key: Option[String]): WebSocket.Builder =
+    val b = http.newWebSocketBuilder()
+    key.foreach(k => b.header("Authorization", s"Bearer $k"))
+    b
+
+  /** Try to connect with this key; the HTTP status if the gateway refuses. */
+  def tryConnect(port: Int, key: Option[String]): Either[Int, Unit] =
+    try
+      builder(key).buildAsync(URI.create(s"ws://127.0.0.1:$port/modlypass/worker"), new WebSocket.Listener {}).join().abort()
+      Right(())
+    catch case e: java.util.concurrent.CompletionException =>
+      e.getCause match
+        case h: java.net.http.WebSocketHandshakeException => Left(h.getResponse.statusCode())
+        case other => throw other
+
   /** A worker played by the test: sends what the test says, records what the gateway sends. */
   final class FakeWorker(port: Int) {
     val received = Concurrent.Fifo[String]()
     @volatile var closeCode: Option[Int] = None
     private val partial = StringBuilder()
-    val ws: WebSocket = http.newWebSocketBuilder().buildAsync(URI.create(s"ws://127.0.0.1:$port/modlypass/worker"),
+    val ws: WebSocket = builder(keys.get(port).map(_.key)).buildAsync(URI.create(s"ws://127.0.0.1:$port/modlypass/worker"),
       new WebSocket.Listener {
         override def onText(w: WebSocket, data: CharSequence, last: Boolean): CompletionStage[?] =
           partial.append(data)
@@ -69,9 +87,15 @@ class GatewayWorkerTest extends munit.FunSuite {
 
   /** A gateway whose fallback backend is unreachable, so every answer must come from a worker. */
   def withGateway[A](limits: WorkerHub.Limits = WorkerHub.Limits())(f: (Server.Running, java.nio.file.Path) => A): A =
-    val logFile = Files.createTempDirectory("modlypass-gw").resolve("gateway.log")
-    val gw = Gateway.serve(Gateway.Settings("127.0.0.1", 0, URI.create("http://127.0.0.1:1"), logFile), limits)
-    try f(gw, logFile) finally gw.stop()
+    val dir = Files.createTempDirectory("modlypass-gw")
+    val logFile = dir.resolve("gateway.log")
+    val store = dir.resolve("keys")
+    val key = KeyStore.create(store, Keys.Kind.Worker, "test").toOption.get
+    val gw = Gateway.serve(Gateway.Settings("127.0.0.1", 0, URI.create("http://127.0.0.1:1"), logFile, keysFile = store), limits)
+    keys.put(gw.port, (key = key, store = store))
+    try f(gw, logFile) finally
+      gw.stop()
+      keys.remove(gw.port)
 
   def connected(port: Int, slots: Int = 1): FakeWorker =
     val w = FakeWorker(port)
@@ -204,6 +228,31 @@ class GatewayWorkerTest extends munit.FunSuite {
       val tooMany = FakeWorker(gw.port)
       tooMany.hello(slots = 0)
       assertEquals(tooMany.awaitClose(), Some(1002))
+    }
+  }
+
+  test("worker keys: none, wrong, an API key and a revoked key are refused with 401; the log never holds a key") {
+    withGateway() { (gw, logFile) =>
+      val k = keys.get(gw.port).get
+      assertEquals(tryConnect(gw.port, Some(k.key)), Right(()))
+      assertEquals(tryConnect(gw.port, None), Left(401))
+      assertEquals(tryConnect(gw.port, Some(k.key + "x")), Left(401))
+      val apiKey = KeyStore.create(k.store, Keys.Kind.Api, "student01").toOption.get
+      assertEquals(tryConnect(gw.port, Some(apiKey)), Left(401))
+      KeyStore.revoke(k.store, Keys.Kind.Worker, "test")
+      assertEquals(tryConnect(gw.port, Some(k.key)), Left(401))
+      val log = Files.readString(logFile)
+      assert(log.contains("WORKER refused status=401 reason=unknown_worker_key"), log)
+      assert(log.contains("reason=no_worker_key"))
+      assert(!log.contains(k.key) && !log.contains(apiKey))
+    }
+  }
+
+  test("a key store that others can read refuses every worker (503)") {
+    withGateway() { (gw, _) =>
+      val k = keys.get(gw.port).get
+      Files.setPosixFilePermissions(k.store, java.nio.file.attribute.PosixFilePermissions.fromString("rw-r--r--"))
+      assertEquals(tryConnect(gw.port, Some(k.key)), Left(503))
     }
   }
 

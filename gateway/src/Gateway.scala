@@ -31,7 +31,16 @@ object Gateway {
 
   type Port = Int
 
-  case class Settings(bind: String, port: Port, backend: URI, logFile: java.nio.file.Path)
+  case class Settings(
+    bind: String,
+    port: Port,
+    backend: URI,
+    logFile: java.nio.file.Path,
+    keysFile: java.nio.file.Path = KeyStore.defaultFile,
+    workerNets: List[Access.Net] = Nil,     // besides loopback; e.g. the HPC centre's range
+    trustedProxy: Option[String] = None,    // the reverse proxy whose X-Forwarded-For is believed
+    plainWorkers: Boolean = false           // allow workers over plain HTTP (only until HTTPS works)
+  )
 
   /** Loopback only (the default), or all interfaces so a reverse proxy on another host can connect. */
   val BindChoices: List[String] = List("127.0.0.1", "0.0.0.0")
@@ -55,12 +64,18 @@ object Gateway {
     "BIND" -> "127.0.0.1",
     "PORT" -> "8099",
     "BACKEND" -> "http://127.0.0.1:11500",
-    "LOG" -> defaultLogFile.toString
+    "LOG" -> defaultLogFile.toString,
+    "KEYS" -> KeyStore.defaultFile.toString,
+    "WORKER_NETS" -> "",
+    "TRUSTED_PROXY" -> "",
+    "PLAIN_WORKERS" -> "false"
   )
 
   val usage: String =
     """usage: scala run gateway -- [--bind 127.0.0.1|0.0.0.0] [--port N] [--backend URL] [--log FILE] [--config FILE]
       |  config file keys: BIND, PORT, BACKEND, LOG (default file ~/.config/modlypass/settings.conf)
+      |  workers: KEYS (key store), WORKER_NETS (e.g. 192.0.2.0/24; empty = loopback only),
+      |           TRUSTED_PROXY (reverse proxy address), PLAIN_WORKERS (true only until HTTPS works)
       |  --bind 0.0.0.0 lets a reverse proxy on another host connect; the relay stays loopback-only
       |  default log: ~/.local/state/modlypass/gateway.log""".stripMargin
 
@@ -93,7 +108,17 @@ object Gateway {
       backend <- parseBackend(merged.getOrElse("BACKEND", ""))
       log <- merged.get("LOG").map(_.trim).filter(_.startsWith("/")).map(java.nio.file.Path.of(_))
         .toRight(s"LOG must be an absolute file path, got ${merged.getOrElse("LOG", "(none)")}")
-    yield Settings(bind, port, backend, log)
+      keys <- merged.get("KEYS").map(_.trim).filter(_.startsWith("/")).map(java.nio.file.Path.of(_))
+        .toRight(s"KEYS must be an absolute file path, got ${merged.getOrElse("KEYS", "(none)")}")
+      nets <- Access.parseNets(merged.getOrElse("WORKER_NETS", "")).left.map(m => s"WORKER_NETS: $m")
+      proxy <- merged.get("TRUSTED_PROXY").map(_.trim).filter(_.nonEmpty) match
+        case None => Right(None)
+        case Some(p) => Access.ipv4(p).map(_ => Some(p)).toRight(s"TRUSTED_PROXY must be an IPv4 address, got '$p'")
+      plain <- merged.getOrElse("PLAIN_WORKERS", "false").trim.toLowerCase match
+        case "true" => Right(true)
+        case "false" => Right(false)
+        case other => Left(s"PLAIN_WORKERS must be true or false, got '$other'")
+    yield Settings(bind, port, backend, log, keys, nets, proxy, plain)
 
   private def parseBackend(s: String): Either[String, URI] =
     try
@@ -284,10 +309,7 @@ object Gateway {
       (prefix = s"$Prefix/health", handler = ex => handle(ex, s)(health(ex, s, hub))),
       (prefix = RelayPrefix, handler = ex => handle(ex, s)(relay(ex, s, hub, limits)))
     )
-    // Iteration 2, step 3: workers on loopback only. Keys and address ranges come in step 4.
-    val webSockets: List[Server.WebSocketRoute] = List(
-      (path = WorkerPath, accept = up => if isLoopback(up.remoteAddress) then Right(hub.endpoint()) else Left(403))
-    )
+    val webSockets: List[Server.WebSocketRoute] = List((path = WorkerPath, accept = up => acceptWorker(up, s, hub)))
     val running = Server.start(s.bind, s.port, routes, webSockets)
     running.addStopHook(() => hub.shutdown())
     println(s"[gateway] modlypass gateway $Version on http://${s.bind}:${running.port}$Prefix/  backend ${s.backend}")
@@ -295,7 +317,35 @@ object Gateway {
       println(s"[gateway] NOTE: bound to ${s.bind}: info page and health are reachable from the network; the relay stays loopback-only")
     println(s"[gateway] OpenAI base URL: http://localhost:${running.port}${RelayPrefix.stripSuffix("/")}")
     println(s"[gateway] metadata log: ${s.logFile}")
+    val nets = if s.workerNets.isEmpty then "loopback only" else s"loopback and ${s.workerNets.size} network(s) from WORKER_NETS"
+    println(s"[gateway] workers: $nets; key store ${s.keysFile}${if s.plainWorkers then "; PLAIN_WORKERS=true (unencrypted workers allowed until HTTPS works)" else ""}")
     running
+
+  /** Checks at the WebSocket upgrade, in the order of PROTOCOL.md: address (403), encryption
+    * (403), then the worker key (401). A refusal is logged with time, address and the failed
+    * check; the key never appears in any log.
+    */
+  private def acceptWorker(up: Server.Upgrade, s: Settings, hub: WorkerHub): Either[Int, Server.Endpoint] =
+    val remote = up.remoteAddress.getHostAddress
+    val origin = Access.checkWorkerOrigin(remote, up.header("X-Forwarded-For"), up.header("X-Forwarded-Proto"),
+      s.trustedProxy, s.workerNets, s.plainWorkers)
+    def refuse(status: Int, from: String, why: String): Either[Int, Server.Endpoint] =
+      val line = s"${Instant.now()} WORKER refused status=$status reason=${safeToken(why.replace(' ', '_'))} from=${safeToken(from)}"
+      println(s"[gateway] $line")
+      appendLog(s.logFile, line)
+      Left(status)
+    origin match
+      case Left(refused) => refuse(refused.status, Access.realAddress(remote, up.header("X-Forwarded-For"), s.trustedProxy), refused.reason)
+      case Right(from) =>
+        Access.bearer(up.header("Authorization")) match
+          case None => refuse(401, from, "no worker key")
+          case Some(key) =>
+            KeyStore.check(s.keysFile, Keys.Kind.Worker, key) match
+              case Left(problem) =>
+                println(s"[gateway] key store problem: $problem")
+                refuse(503, from, "key store unreadable")
+              case Right(None) => refuse(401, from, "unknown worker key")
+              case Right(Some(entry)) => Right(hub.endpoint(entry.name, from))
 
   /** Every request is logged as one metadata line (never content), and never leaks an exception. */
   private def handle(ex: Exchange, s: Settings)(body: => Outcome): Unit =

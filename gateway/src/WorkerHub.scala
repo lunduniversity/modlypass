@@ -98,8 +98,8 @@ final class WorkerHub(limits: WorkerHub.Limits = WorkerHub.Limits(), log: String
 
   // ---------- the workers' side ----------
 
-  /** The callbacks for one worker connection. */
-  def endpoint(): Server.Endpoint = new Server.Endpoint {
+  /** The callbacks for one worker connection, accepted with the worker key named `keyName`. */
+  def endpoint(keyName: String = "-", from: String = "-"): Server.Endpoint = new Server.Endpoint {
     @volatile private var ws: Server.WebSocket = null
     @volatile private var me: Option[Worker] = None
 
@@ -137,7 +137,7 @@ final class WorkerHub(limits: WorkerHub.Limits = WorkerHub.Limits(), log: String
               workers(w.id) = w
               changed.signalAll()
             }
-            log(s"worker ${w.id} connected: model=${Gateway.safeToken(h.model)} slots=${h.slots} node=${Gateway.safeToken(h.node)} gpu=${Gateway.safeToken(h.gpu)}")
+            log(s"worker ${w.id} connected: key=${Gateway.safeToken(keyName)} from=${Gateway.safeToken(from)} model=${Gateway.safeToken(h.model)} slots=${h.slots} node=${Gateway.safeToken(h.node)} gpu=${Gateway.safeToken(h.gpu)}")
             heartbeat(w)
   }
 

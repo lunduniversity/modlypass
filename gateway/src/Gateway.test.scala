@@ -63,6 +63,22 @@ class GatewayTest extends munit.FunSuite {
     assertEquals(parseArgs(Seq("--bind", "0.0.0.0")).toOption.get.overrides, Map("BIND" -> "0.0.0.0"))
   }
 
+  test("worker settings: safe defaults, validated values") {
+    val d = resolve(defaults).toOption.get
+    assertEquals((d.workerNets, d.trustedProxy, d.plainWorkers), (Nil, None, false))
+    assert(d.keysFile.toString.endsWith("/.config/modlypass/keys"))
+    val s = resolve(defaults, Map("WORKER_NETS" -> "192.0.2.0/24", "TRUSTED_PROXY" -> "10.0.0.5",
+      "PLAIN_WORKERS" -> "true", "KEYS" -> "/tmp/k")).toOption.get
+    assertEquals(s.workerNets.size, 1)
+    assertEquals(s.trustedProxy, Some("10.0.0.5"))
+    assert(s.plainWorkers)
+    assertEquals(s.keysFile.toString, "/tmp/k")
+    assert(resolve(defaults, Map("WORKER_NETS" -> "everyone")).left.exists(_.startsWith("WORKER_NETS")))
+    assert(resolve(defaults, Map("TRUSTED_PROXY" -> "proxy.example")).isLeft)
+    assert(resolve(defaults, Map("PLAIN_WORKERS" -> "yes")).isLeft)
+    assert(resolve(defaults, Map("KEYS" -> "keys")).isLeft)
+  }
+
   test("LOG: defaults to the state directory, can be overridden, must be absolute") {
     assert(resolve(defaults).toOption.get.logFile.toString.endsWith("/modlypass/gateway.log"))
     assertEquals(resolve(defaults, Map("LOG" -> "/tmp/g.log")).toOption.get.logFile.toString, "/tmp/g.log")

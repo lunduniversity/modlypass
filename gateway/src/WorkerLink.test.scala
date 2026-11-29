@@ -44,13 +44,17 @@ class WorkerLinkTest extends munit.FunSuite {
 
   def hello: ToGateway.Hello = ToGateway.Hello(Protocol.Version, "m:1", "node01", "test gpu", 1).asInstanceOf[ToGateway.Hello]
 
+  /** One key store for all gateways in this test class, with one worker key. */
+  val store: java.nio.file.Path = Files.createTempDirectory("modlypass-keys").resolve("keys")
+  val workerKey: String = KeyStore.create(store, Keys.Kind.Worker, "test").toOption.get
+
   def startGateway(port: Int = 0, limits: WorkerHub.Limits = WorkerHub.Limits()): (Server.Running, java.nio.file.Path) =
     val logFile = Files.createTempDirectory("modlypass-gw").resolve("gateway.log")
-    (Gateway.serve(Gateway.Settings("127.0.0.1", port, URI.create("http://127.0.0.1:1"), logFile), limits), logFile)
+    (Gateway.serve(Gateway.Settings("127.0.0.1", port, URI.create("http://127.0.0.1:1"), logFile, keysFile = store), limits), logFile)
 
-  def link(gwPort: Int, model: FakeModel, pingTimeout: FiniteDuration = 60.seconds): WorkerLink.Running =
+  def link(gwPort: Int, model: FakeModel, pingTimeout: FiniteDuration = 60.seconds, key: Option[String] = Some(workerKey)): WorkerLink.Running =
     WorkerLink.start(
-      WorkerLink.Config(URI.create(s"ws://127.0.0.1:$gwPort/modlypass/worker"), None, model.url, hello,
+      WorkerLink.Config(URI.create(s"ws://127.0.0.1:$gwPort/modlypass/worker"), key, model.url, hello,
         pingTimeout = pingTimeout, maxBackoffSeconds = 1),
       line => println(s"[worker] $line"))
 
@@ -159,6 +163,19 @@ class WorkerLinkTest extends munit.FunSuite {
       Thread.sleep(2000) // several ping rounds, longer than both timeouts
       assertEquals(w.workerId, id, "the connection was replaced")
       assert(health(gw.port).contains(""""workers":1"""))
+    finally
+      w.stop(); gw.stop(); model.stop()
+  }
+
+  test("a worker without a valid key keeps retrying and never counts as connected") {
+    val model = FakeModel()
+    val (gw, logFile) = startGateway()
+    val w = link(gw.port, model, key = Some("mpw_wrong"))
+    try
+      Thread.sleep(1500)
+      assertEquals(w.workerId, None)
+      assert(health(gw.port).contains(""""workers":0"""))
+      assert(Files.readString(logFile).contains("WORKER refused status=401"))
     finally
       w.stop(); gw.stop(); model.stop()
   }
