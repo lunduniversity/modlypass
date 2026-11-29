@@ -123,6 +123,12 @@ class WorkerTest extends munit.FunSuite {
     assert(fromConfig(Map("GATEWAY_URL" -> "nonsense")).left.exists(_.startsWith("GATEWAY_URL")))
   }
 
+  test("the hint for a missing key says how to create one and protect the file") {
+    val hint = missingKeyHint(os.Path("/k/worker-key"))
+    assert(hint.contains("worker-key new"))
+    assert(hint.contains("chmod 600 /k/worker-key"))
+  }
+
   test("--attach needs a gateway") {
     assert(checkCombination(Settings(attach = Some("http://127.0.0.1:11434"))).isLeft)
     assert(checkCombination(Settings(attach = Some("http://127.0.0.1:11434"), gateway = Some("ws://127.0.0.1/x"))).isRight)

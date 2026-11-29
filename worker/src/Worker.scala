@@ -102,6 +102,12 @@ object Worker {
       case "--attach" => checkAttachUrl(value).map(u => s.copy(attach = Some(u)))
       case other => Left(s"unknown option $other\n$usage")
 
+  /** What to do when the worker has no key: the gateway refuses every worker without one. */
+  def missingKeyHint(keyFile: os.Path): String =
+    s"""no worker key in $keyFile; the gateway refuses workers without one.
+       |On the gateway host:  scala run gateway -- worker-key new <name>
+       |then put the key it prints into $keyFile here and run:  chmod 600 $keyFile""".stripMargin
+
   /** An already running model server: http(s), no trailing slash. */
   def checkAttachUrl(url: String): Either[String, String] =
     val u = url.trim.stripSuffix("/")
@@ -246,8 +252,8 @@ object Worker {
   private def connectOut(s: Settings, gatewayUrl: String, backend: String, node: Host, gpu: String): WorkerLink.Running =
     val key = readKey(s.keyFile) match
       case Left(msg) => fail(msg)
+      case Right(None) => fail(missingKeyHint(s.keyFile))
       case Right(k) => k
-    if key.isEmpty then say(s"no worker key in ${s.keyFile}; the gateway may refuse the connection")
     if LinkRules.unencryptedToOtherHost(gatewayUrl) then
       say("WARNING: plain ws:// to another host: the worker key and prompts travel unencrypted (allowed only until HTTPS works)")
     say(s"connecting out to the gateway at $gatewayUrl")

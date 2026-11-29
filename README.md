@@ -228,6 +228,11 @@ A worker key is created on the gateway host with
 `~/.config/modlypass/keys`. Copy the key to the worker's key file on the HPC side and
 `chmod 600` it. `worker-key list` and `worker-key revoke <name>` manage keys.
 
+With `GATEWAY_URL` set, the worker connects out and no tunnel is needed: start it in a terminal
+with `worker/start-interactive.sh`, or as a batch job that runs for `TIME` (default 8 hours)
+with `worker/submit.sh`; its output goes to `~/.local/state/modlypass/worker-<jobid>.log`. Two
+minutes before the time limit the worker closes its connection normally.
+
 Steps (the HPC side as at LUNARC COSMOS):
 
 1. **HPC login node:** clone the repo, run `scala compile worker` once (so dependencies are cached
