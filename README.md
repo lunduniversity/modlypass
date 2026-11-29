@@ -2,10 +2,9 @@
 
 OpenAI-compatible gateway to coding models on shared GPUs, with per-user keys and fair-share budgets.
 
-> **Status: early pilot.** A minimal viable gateway (MVG) works end to end: a terminal chat client,
-> the gateway and an Ollama worker on an HPC GPU node, connected by SSH tunnels, with streaming.
-> Next: OpenCode through the same chain, then the worker connecting out to the gateway
-> ([`PROTOCOL.md`](PROTOCOL.md)). No API keys or multi-user features yet. This README is the design overview; requirements are in
+> **Status: early pilot.** One user can do agentic coding with OpenCode or Pi through the
+> gateway and an Ollama worker on an HPC GPU node, connected by SSH tunnels, with streaming.
+> Next: the worker connecting out to the gateway ([`PROTOCOL.md`](PROTOCOL.md)). No API keys or multi-user features yet. This README is the design overview; requirements are in
 > [`PRD.md`](PRD.md). modlypass is a pilot at Lund University and **not** an official university
 > service.
 
@@ -254,10 +253,11 @@ January 2027 and students get their keys at the first lecture).
 - [x] [`PRD.md`](PRD.md) in reqT-lang: goals, design decisions, iterations, features, tests, risks.
 - [x] **Iteration 0, minimal viable gateway** (2026-11-27): dumb chat client on a laptop → gateway
       → model on an HPC GPU node, with streaming, over SSH tunnels.
-- [ ] **Iteration 1, one user with OpenCode:** OpenCode (and Pi) on the teacher's laptop doing
-      real coding work with tool calls through the gateway; metadata log file; info page;
-      baseline measurements with long prompts; vLLM trial when available.
-  - [x] `scala build.scala` and shared code in `common/`.
+- [x] **Iteration 1, one user with OpenCode** (2026-11-29): OpenCode and Pi on the teacher's
+      laptop doing real coding work with tool calls through the gateway; metadata log file with
+      token counts; info page; worker warm-up; `scala build.scala` and shared code in `common/`;
+      measurements with prompts up to 65k tokens and 128k context (see PRD.md). The vLLM trial
+      moved to the course pilot.
 - [ ] **Iteration 2, the worker connects out:** [`PROTOCOL.md`](PROTOCOL.md) (reviewed; messages
       implemented and tested), WebSocket transport, Jetty 12 in the gateway, worker tokens, HTTPS
       through the department's nginx, Slurm job script.

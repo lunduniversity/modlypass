@@ -226,6 +226,7 @@ Open questions we investigate with measurements before anything is decided. We a
   * Idea: qwen36Coding has
     * Spec: qwen3.6:35b-a3b-coding: 35B with 3B active, about 23 GB at 4-bit, 256k context, tool calls in Ollama, Apache-2.0. Reports SWE-bench Verified 73.4.
     * Comment: The safest step up: same speed profile as today and the same model family, so tool calls should work as before. Hybrid attention may also make long contexts cheaper (to measure).
+    * Comment: First try 2026-11-29 on an A100 40 GB with the HPC centre's Ollama module: loads and runs. GPU memory 24.7 GB at 64k, about the same as qwen3-coder although its weights are larger, so its KV cache is small. Load 52.9 s from cold files; the warm-up was slow (233 tokens/s), but in OpenCode later turns had their first token after about 1 s at 9k to 15k tokens and it generated about 100 to 125 tokens/s. It is a thinking model: 3,046 hidden tokens just for OpenCode's session title, so check how to limit thinking. Tool calls worked. On the greet task (see agentSkills) it reported the real error and the real output instead of inventing them, though it blamed scala-cli rather than the @main rule; 1 min 23 s.
   * Idea: flint40b has
     * Spec: flint:40b: about 40B with 2.5B active, about 23 GB, 256k context, tool calls, Apache-2.0. Reports SWE-bench Verified 74.2.
     * Comment: Released October 2026; no independent results yet.
@@ -255,14 +256,13 @@ Open questions we investigate with measurements before anything is decided. We a
 * Release: iteration1 has
   * Gist: One user with a real coding agent: the teacher's OpenCode on their own laptop does coding work with tool calls through the gateway.
   * Constraints: Only the teacher uses it. The laptop reaches the loopback-only gateway through an SSH tunnel to the gateway host. The connection to the HPC centre is unchanged from iteration 0.
+  * Comment: Done 2026-11-29. The stretch goal vllmTrial moved to the course pilot, since it waits for vLLM to become available.
   * Feature: clientTunnel
   * Feature: metadataLog
   * Feature: infoPage
   * Feature: buildScript
   * Feature: sharedCode
   * Feature: warmUpRequest
-  * Feature: vllmTrial
-  * Feature: ollamaTuning
   * Test: opencodeEndToEnd
   * Test: piEndToEnd
   * Test: baselineMeasurements
@@ -289,6 +289,7 @@ Open questions we investigate with measurements before anything is decided. We a
   * Feature: perKeyConcurrency
   * Feature: fairQueue
   * Feature: perKeyUsage
+  * Feature: ollamaTuning
   * Test: twoClientsConcurrently
   * Test: parallelSlots
   * Test: modelComparison
@@ -302,6 +303,8 @@ Open questions we investigate with measurements before anything is decided. We a
   * Feature: multiBackend
   * Feature: stickyRouting
   * Feature: gettingStartedPage
+  * Feature: agentSkills
+  * Feature: vllmTrial
 
 * Release: later has
   * Gist: Ideas kept for after the pilot, not scheduled.
@@ -365,6 +368,7 @@ Open questions we investigate with measurements before anything is decided. We a
 * Feature: metadataLog has
   * Spec: One line per request in an append-only log: time, path, model, HTTP status, duration, time to first byte, and token counts when the backend reports them. No prompt or reply content.
   * Comment: Implemented 2026-11-28: key=value lines to the console and to ~/.local/state/modlypass/gateway.log (LOG, --log). Client-supplied values are reduced to safe characters so log lines cannot be forged. Token counts are read from the end of the reply. Open: for streamed replies, Ollama sends token counts only if the client asks for them (stream_options include_usage); whether the gateway should add that to requests is undecided, since it changes the client's request.
+  * Comment: Checked 2026-11-29: both OpenCode and Pi ask for usage in streamed replies, so every logged request has token counts. The gateway does not need to change requests for these clients; perKeyUsage should still handle a reply without counts.
 
 * Feature: infoPage has
   * Spec: GET /modlypass/ serves a public static page explaining what modlypass is, with a link to the repository.
@@ -380,7 +384,7 @@ Open questions we investigate with measurements before anything is decided. We a
 * Feature: warmUpRequest has
   * Spec: After loading the model, the worker sends one real chat request with a prompt of a few thousand tokens and discards the reply, before it reports ready. It logs how long the warm-up took.
   * Why: On 2026-11-28 the first real request after loading took 25 s to the first token, while later requests, also fresh ones of 5,000 to 9,000 tokens, took under a second. Loading with an empty request is not enough.
-  * Comment: Implemented (worker option --warm-up-tokens, default 4000, 0 turns it off; a failed warm-up stops the worker). Checked against a local Ollama; still to verify on a GPU node that the first real request is then fast.
+  * Comment: Implemented (worker option --warm-up-tokens, default 4000, 0 turns it off; a failed warm-up stops the worker). Verified 2026-11-29 on an A100 40 GB: warm-up 1.9 s for 4,077 tokens; then the first request of a fresh OpenCode session had its first token after 0.8 s and the first real request (8,261 tokens) after 2.5 s, instead of 25 s.
 
 * Feature: warmUpRequest helps Goal: studentsUseCodingModels
 
@@ -391,6 +395,7 @@ Open questions we investigate with measurements before anything is decided. We a
 * Feature: ollamaTuning has
   * Spec: Worker options for the Ollama settings the context tests vary: number of parallel slots (OLLAMA_NUM_PARALLEL), KV cache type (OLLAMA_KV_CACHE_TYPE, which needs OLLAMA_FLASH_ATTENTION=1), next to the existing --ctx and --model. The worker prints the settings and the GPU memory in use after the warm-up.
   * Why: The investigation Issue: contextSize needs several settings per GPU job without editing code.
+  * Comment: Not needed for the first measurements: environment variables set before the job starts reach Ollama (e.g. export OLLAMA_FLASH_ATTENTION=1 OLLAMA_KV_CACHE_TYPE=q8_0). Moved to iteration 3, where parallelSlots needs it.
 
 * Feature: ollamaTuning relatesTo Issue: contextSize
 * Feature: clientTunnel requires Feature: loopbackOnlyRelay
@@ -408,7 +413,7 @@ Open questions we investigate with measurements before anything is decided. We a
 
 * Test: baselineMeasurements has
   * Spec: Record time to first token and tokens per second for a short prompt and for a prompt near 32k tokens, GPU memory use, and model load time. These numbers set the capacity assumptions for later iterations.
-  * Comment: Short-prompt numbers and load time were recorded in iteration 0.
+  * Comment: Short-prompt numbers and load time were recorded in iteration 0. The long-prompt numbers are in longContextLatency.
 
 * Test: nodeReachesGateway has
   * Spec: From a GPU node in a running job, a plain HTTP request to a throwaway server on an open port of the gateway host gets an answer. A timeout means something blocks connections from GPU nodes to the gateway host.
@@ -418,9 +423,11 @@ Open questions we investigate with measurements before anything is decided. We a
 * Test: longContextLatency has
   * Spec: With --ctx 131072, measure time to first token and tokens per second for prompts of about 8k, 32k, 64k and 100k tokens, for the first request and for a follow-up that repeats the same conversation plus one turn. Record GPU memory with nvidia-smi.
   * Why: Shows whether long contexts are usable for students in practice, and how much Ollama's reuse of a computed prefix saves on the next turn of an agent.
+  * Comment: Measured 2026-11-29 on an A100 40 GB with qwen3-coder:30b, using the warm-up as a 64,845-token prompt: 23.5 s from scratch (about 2,760 tokens/s), so about 12 s for 32k and 35 to 40 s for 100k. GPU memory 24.8 GB at 64k and 31.2 GB at 128k, so each 64k of 16-bit KV cache costs about 6.4 GB and the weights about 18.4 GB. In an ongoing agent session later turns took 0.4 to 0.8 s at 5k to 10k tokens, because Ollama reuses the computed prefix. Still to measure: follow-up turns near 100k.
 
 * Test: quantizedKvCache has
   * Spec: Run longContextLatency again with OLLAMA_KV_CACHE_TYPE=q8_0, then do the opencodeEndToEnd task with a long conversation. Compare GPU memory, speed and whether the task still succeeds.
+  * Comment: Measured 2026-11-29 on an A100 40 GB at 128k: GPU memory 25.5 GB instead of 31.2 GB (KV cache 6.5 GB), but the 64,845-token prompt took 30.2 s instead of 23.5 s (about 22% slower). On a 48 GB A40 that would mean about four 128k conversations at 8-bit against two at 16-bit. Quality with a long coding session is still to check, in modelComparison.
 
 * Test: longContextLatency relatesTo Issue: contextSize
 * Test: quantizedKvCache relatesTo Issue: contextSize
@@ -539,6 +546,11 @@ Open questions we investigate with measurements before anything is decided. We a
 
 * Feature: gettingStartedPage has
   * Spec: A short page telling students how to install OpenCode and use their key.
+
+* Feature: agentSkills has
+  * Spec: Ready-made skill or instruction files for OpenCode and Pi that teach the model the course's tools: Scala with scala-cli (using directives first in the file, program arguments after --, @main does not use default parameter values, how to run tests) and reqT-lang for spec-driven development. Plus the client permission settings that let the agent run scala-cli.
+  * Why: On 2026-11-29 qwen3-coder could not finish a small Scala task because @main ignores default arguments; it tried many commands, then claimed an output it had not seen. A smaller model needs this knowledge in its context.
+  * Comment: Sources: the Scala CLI documentation (scala-cli.virtuslab.org) and the Scala 3 book on main methods. Try it in modelComparison, with and without the skill.
 
 * Feature: gpuSecondBudgets requires Feature: perKeyUsage
 * Feature: studentMessages requires Feature: adminKeyCommand
