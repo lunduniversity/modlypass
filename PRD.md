@@ -322,6 +322,9 @@ Open questions we investigate with measurements before anything is decided. We a
 * Feature: manualModelServer has
   * Spec: Ollama with qwen3-coder:30b runs on an HPC GPU node in an interactive job, with a context length of at least 64k tokens, and reports 100% GPU in `ollama ps`.
   * Comment: Started by worker/start-interactive.sh. At LUNARC the pilot runs on the A40 nodes (gpua40).
+  * Issue: misleadingExitCode has
+    * Spec: After Ctrl-C the worker prints "ollama exited with code 137" and Slurm reports exit code 127 for the task, which looks like an error although the worker was stopped on purpose. The worker should recognise a requested stop, end Ollama cleanly and exit with 0 (or the conventional 130 for Ctrl-C).
+    * Comment: Seen 2026-11-29. Cosmetic; nothing is lost.
 
 * Feature: personalTunnel has
   * Spec: From the gateway host, an SSH tunnel through the HPC login node makes the model server reachable on a local port. The teacher enters the 2FA code once; SSH connection reuse (ControlMaster) keeps it open.
