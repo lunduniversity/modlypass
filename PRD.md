@@ -355,6 +355,9 @@ Open questions we investigate with measurements before anything is decided. We a
   * Issue: misleadingExitCode has
     * Spec: After Ctrl-C the worker prints "ollama exited with code 137" and Slurm reports exit code 127 for the task, which looks like an error although the worker was stopped on purpose. The worker should recognise a requested stop, end Ollama cleanly and exit with 0 (or the conventional 130 for Ctrl-C).
     * Comment: Seen 2026-11-29. Cosmetic; nothing is lost.
+  * Issue: javaHomeWarning has
+    * Spec: Starting the worker on the HPC centre prints "JAVA_HOME environment variable is not set". Harmless now, because scala-cli chooses the JVM from the using jvm directive, but other tools may need JAVA_HOME, so set it properly. Do not point it into scala-cli's download cache, whose layout is internal and may change.
+    * Comment: Options: load the centre's Java module in the start scripts (at LUNARC 2026-11-29: Java/21 and Java/27, the default, but no 25; scala-cli still runs our code on 25), or ask coursier for the path with cs java-home, which needs cs installed.
 
 * Feature: personalTunnel has
   * Spec: From the gateway host, an SSH tunnel through the HPC login node makes the model server reachable on a local port. The teacher enters the 2FA code once; SSH connection reuse (ControlMaster) keeps it open.

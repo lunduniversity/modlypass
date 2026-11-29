@@ -1,7 +1,7 @@
 // modlypass gateway: a byte pipe from /modlypass/v1/* to an OpenAI-compatible backend,
 // streaming replies back chunk by chunk, plus a health check, a public info page and a
-// metadata log. com.sun.net.httpserver + java.net.http with virtual threads; ujson for reading
-// the model name and token counts.
+// metadata log. Jetty 12 behind the facade in Server.scala, java.net.http to the backend,
+// virtual threads; ujson for reading the model name and token counts.
 //
 //   scala run gateway -- [--bind 127.0.0.1|0.0.0.0] [--port N] [--backend URL] [--log FILE] [--config FILE]
 //   scala run gateway -- worker-key new NAME | worker-key list | worker-key revoke NAME [--keys FILE]
@@ -12,10 +12,10 @@
 // the relay still refuses every non-loopback client, so nobody but local users (and SSH
 // tunnels) can spend the HPC allocation.
 
-import java.net.{InetAddress, InetSocketAddress, URI}
+import java.net.{InetAddress, URI}
 import java.net.http.{HttpClient, HttpRequest, HttpResponse}
 import java.time.{Duration, Instant}
-import com.sun.net.httpserver.{HttpExchange, HttpServer}
+import Server.Exchange
 
 @main def runModelGateway(args: String*): Unit = Gateway.run(args)
 
@@ -238,7 +238,8 @@ object Gateway {
       case Left(msg) =>
         System.err.println(s"[gateway] $msg")
         sys.exit(1)
-      case Right(s) => serve(s)
+      case Right(s) =>
+        serve(s).join()
 
   private def readConfig(explicit: Option[String]): Either[String, Map[String, String]] =
     val path = explicit.map(java.nio.file.Path.of(_)).getOrElse(defaultConfigFile)
@@ -262,24 +263,28 @@ object Gateway {
     usage: Option[(promptTokens: Int, completionTokens: Int)] = None
   )
 
-  private def serve(s: Settings): Unit =
+  /** Start serving; returns at once with the running server. The port in the settings may be 0
+    * (any free port, for tests); the actual one is Running.port.
+    */
+  def serve(s: Settings): Server.Running =
     java.nio.file.Files.createDirectories(s.logFile.getParent)
-    val server = HttpServer.create(InetSocketAddress(InetAddress.getByName(s.bind), s.port), 0)
-    server.setExecutor(java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor())
-    // The longest matching context wins: / catches what /modlypass does not, and so on.
-    server.createContext("/", ex => handle(ex, s)(root(ex)))
-    server.createContext(Prefix, ex => handle(ex, s)(infoPage(ex)))
-    server.createContext(s"$Prefix/health", ex => handle(ex, s)(health(ex, s)))
-    server.createContext(RelayPrefix, ex => handle(ex, s)(relay(ex, s)))
-    server.start()
-    println(s"[gateway] modlypass gateway $Version on http://${s.bind}:${s.port}$Prefix/  backend ${s.backend}")
+    // The longest matching prefix wins: / catches what /modlypass does not, and so on.
+    val routes: List[Server.Route] = List(
+      (prefix = "/", handler = ex => handle(ex, s)(root(ex))),
+      (prefix = Prefix, handler = ex => handle(ex, s)(infoPage(ex))),
+      (prefix = s"$Prefix/health", handler = ex => handle(ex, s)(health(ex, s))),
+      (prefix = RelayPrefix, handler = ex => handle(ex, s)(relay(ex, s)))
+    )
+    val running = Server.start(s.bind, s.port, routes)
+    println(s"[gateway] modlypass gateway $Version on http://${s.bind}:${running.port}$Prefix/  backend ${s.backend}")
     if s.bind != "127.0.0.1" then
       println(s"[gateway] NOTE: bound to ${s.bind}: info page and health are reachable from the network; the relay stays loopback-only")
-    println(s"[gateway] OpenAI base URL: http://localhost:${s.port}${RelayPrefix.stripSuffix("/")}")
+    println(s"[gateway] OpenAI base URL: http://localhost:${running.port}${RelayPrefix.stripSuffix("/")}")
     println(s"[gateway] metadata log: ${s.logFile}")
+    running
 
   /** Every request is logged as one metadata line (never content), and never leaks an exception. */
-  private def handle(ex: HttpExchange, s: Settings)(body: => Outcome): Unit =
+  private def handle(ex: Exchange, s: Settings)(body: => Outcome): Unit =
     val t0 = System.nanoTime()
     val result =
       try body
@@ -288,20 +293,19 @@ object Gateway {
         Outcome(status = 500, bytes = 0L, firstByteMs = -1L)
     val line = logLine(Entry(
       time = Instant.now(),
-      method = ex.getRequestMethod,
-      path = ex.getRequestURI.getPath,
+      method = ex.method,
+      path = ex.path,
       status = result.status,
       firstByteMs = result.firstByteMs,
       totalMs = (System.nanoTime() - t0) / 1000000,
       bytes = result.bytes,
-      from = ex.getRemoteAddress.getAddress.getHostAddress,
+      from = ex.remoteAddress.getHostAddress,
       model = result.model,
       stream = result.stream,
       usage = result.usage
     ))
     println(s"[gateway] $line")
     appendLog(s.logFile, line)
-    ex.close()
 
   private val logLock = new Object
 
@@ -313,35 +317,26 @@ object Gateway {
     }
     catch case e: java.io.IOException => println(s"[gateway] cannot write log $file: ${e.getMessage}")
 
-  private def respond(ex: HttpExchange, status: Int, json: String): Outcome =
+  private def respond(ex: Exchange, status: Int, json: String): Outcome =
     send(ex, status, "application/json", json)
 
-  private def send(ex: HttpExchange, status: Int, contentType: String, text: String): Outcome =
-    val bytes = text.getBytes("UTF-8")
-    ex.getResponseHeaders.set("Content-Type", contentType)
-    if ex.getRequestMethod == "HEAD" then
-      ex.sendResponseHeaders(status, -1) // -1: no body
-      Outcome(status = status, bytes = 0L, firstByteMs = 0L)
-    else
-      ex.sendResponseHeaders(status, bytes.length.toLong)
-      ex.getResponseBody.write(bytes)
-      Outcome(status = status, bytes = bytes.length.toLong, firstByteMs = 0L)
+  private def send(ex: Exchange, status: Int, contentType: String, text: String): Outcome =
+    Outcome(status = status, bytes = ex.respond(status, contentType, text), firstByteMs = 0L)
 
   /** A bare host name (e.g. behind a reverse proxy with its own name) leads to the info page. */
-  private def root(ex: HttpExchange): Outcome =
-    if ex.getRequestURI.getPath != "/" then respond(ex, 404, """{"error":"not found"}""")
+  private def root(ex: Exchange): Outcome =
+    if ex.path != "/" then respond(ex, 404, """{"error":"not found"}""")
     else
-      ex.getResponseHeaders.set("Location", s"$Prefix/")
-      ex.sendResponseHeaders(302, -1)
+      ex.redirect(302, s"$Prefix/")
       Outcome(status = 302, bytes = 0L, firstByteMs = 0L)
 
-  private def infoPage(ex: HttpExchange): Outcome =
-    val path = ex.getRequestURI.getPath
+  private def infoPage(ex: Exchange): Outcome =
+    val path = ex.path
     if path != Prefix && path != s"$Prefix/" then respond(ex, 404, """{"error":"not found"}""")
-    else if ex.getRequestMethod != "GET" && ex.getRequestMethod != "HEAD" then respond(ex, 405, """{"error":"method not allowed"}""")
+    else if ex.method != "GET" && ex.method != "HEAD" then respond(ex, 405, """{"error":"method not allowed"}""")
     else send(ex, 200, "text/html; charset=utf-8", infoPageHtml)
 
-  private def health(ex: HttpExchange, s: Settings): Outcome =
+  private def health(ex: Exchange, s: Settings): Outcome =
     val probe: Either[String, Unit] =
       try
         val req = HttpRequest.newBuilder(URI.create(s"${s.backend}/v1/models")).timeout(Duration.ofSeconds(5)).GET().build()
@@ -351,22 +346,21 @@ object Gateway {
     val uptime = Duration.between(startedAt, Instant.now()).toSeconds
     respond(ex, if probe.isRight then 200 else 503, healthJson(probe, uptime))
 
-  private def relay(ex: HttpExchange, s: Settings): Outcome =
-    val uri = ex.getRequestURI
-    if !isLoopback(ex.getRemoteAddress.getAddress) then respond(ex, 403, """{"error":"relay is loopback-only"}""")
-    else backendUri(s.backend, uri.getPath, Option(uri.getRawQuery)) match
+  private def relay(ex: Exchange, s: Settings): Outcome =
+    if !isLoopback(ex.remoteAddress) then respond(ex, 403, """{"error":"relay is loopback-only"}""")
+    else backendUri(s.backend, ex.path, ex.rawQuery) match
       case None => respond(ex, 404, """{"error":"not found"}""")
       case Some(target) => forward(ex, target)
 
-  private def forward(ex: HttpExchange, target: URI): Outcome =
+  private def forward(ex: Exchange, target: URI): Outcome =
     val t0 = System.nanoTime()
-    val requestBody = ex.getRequestBody.readAllBytes()
+    val requestBody = ex.readBody()
     val facts = requestFacts(requestBody)
     val builder = HttpRequest.newBuilder(target)
       .timeout(Duration.ofMinutes(10)) // until response headers arrive; a cold model load can take minutes
-      .method(ex.getRequestMethod,
+      .method(ex.method,
         if requestBody.isEmpty then HttpRequest.BodyPublishers.noBody() else HttpRequest.BodyPublishers.ofByteArray(requestBody))
-    forwardedHeaders.foreach(h => Option(ex.getRequestHeaders.getFirst(h)).foreach(v => builder.header(h, v)))
+    forwardedHeaders.foreach(h => ex.header(h).foreach(v => builder.header(h, v)))
 
     val response =
       try Right(client.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream()))
@@ -375,11 +369,10 @@ object Gateway {
     response match
       case Left(err) => respond(ex, 502, s"""{"error":${jsonString(err)}}""").copy(model = facts.model, stream = facts.stream)
       case Right(res) =>
-        res.headers().firstValue("Content-Type").ifPresent(ct => ex.getResponseHeaders.set("Content-Type", ct))
-        ex.getResponseHeaders.set("Cache-Control", "no-cache")
-        ex.sendResponseHeaders(res.statusCode(), 0) // 0 = chunked: stream without knowing the length
+        val contentType = res.headers().firstValue("Content-Type").map(ct => Seq("Content-Type" -> ct)).orElse(Seq())
+        val out = ex.startStream(res.statusCode(), contentType :+ ("Cache-Control" -> "no-cache"))
         val firstByteMs = (System.nanoTime() - t0) / 1000000
-        val piped = scala.util.Using.resource(res.body())(in => pipe(in, ex.getResponseBody))
+        val piped = scala.util.Using.resource(res.body())(in => pipe(in, out))
         Outcome(
           status = res.statusCode(),
           bytes = piped.total,
