@@ -15,6 +15,7 @@
 import java.net.{InetAddress, URI}
 import java.net.http.{HttpClient, HttpRequest, HttpResponse}
 import java.time.{Duration, Instant}
+import scala.concurrent.duration.FiniteDuration
 import Server.Exchange
 
 @main def runModelGateway(args: String*): Unit = Gateway.run(args)
@@ -25,6 +26,7 @@ object Gateway {
   val Version = "0.0.2"
   val Prefix = "/modlypass"
   val RelayPrefix = s"$Prefix/v1/"
+  val WorkerPath = s"$Prefix/worker"
   val RepoUrl = "https://github.com/lunduniversity/modlypass"
 
   type Port = Int
@@ -202,11 +204,14 @@ object Gateway {
        |</body></html>
        |""".stripMargin
 
-  def healthJson(backendUp: Either[String, Unit], uptimeSeconds: Long): String =
-    val status = backendUp match
-      case Right(_) => """"status":"ok","backend_reachable":true"""
-      case Left(err) => s""""status":"degraded","backend_reachable":false,"error":${jsonString(err)}"""
-    s"""{"service":"modlypass-gateway","version":"$Version",$status,"uptime_seconds":$uptimeSeconds}"""
+  /** Ok when a worker is connected or the fallback backend answers. Names no hosts or nodes. */
+  def healthJson(backendUp: Either[String, Unit], uptimeSeconds: Long, workers: Int = 0, waiting: Int = 0): String =
+    val ok = workers > 0 || backendUp.isRight
+    val backend = backendUp match
+      case Right(_) => """"backend_reachable":true"""
+      case Left(err) => s""""backend_reachable":false,"error":${jsonString(err)}"""
+    val status = if ok then "ok" else "degraded"
+    s"""{"service":"modlypass-gateway","version":"$Version","status":"$status","workers":$workers,"waiting":$waiting,$backend,"uptime_seconds":$uptimeSeconds}"""
 
   // ---------- effectful driver ----------
 
@@ -266,16 +271,21 @@ object Gateway {
   /** Start serving; returns at once with the running server. The port in the settings may be 0
     * (any free port, for tests); the actual one is Running.port.
     */
-  def serve(s: Settings): Server.Running =
+  def serve(s: Settings, limits: WorkerHub.Limits = WorkerHub.Limits()): Server.Running =
     java.nio.file.Files.createDirectories(s.logFile.getParent)
+    val hub = WorkerHub(limits, line => println(s"[gateway] $line"))
     // The longest matching prefix wins: / catches what /modlypass does not, and so on.
     val routes: List[Server.Route] = List(
       (prefix = "/", handler = ex => handle(ex, s)(root(ex))),
       (prefix = Prefix, handler = ex => handle(ex, s)(infoPage(ex))),
-      (prefix = s"$Prefix/health", handler = ex => handle(ex, s)(health(ex, s))),
-      (prefix = RelayPrefix, handler = ex => handle(ex, s)(relay(ex, s)))
+      (prefix = s"$Prefix/health", handler = ex => handle(ex, s)(health(ex, s, hub))),
+      (prefix = RelayPrefix, handler = ex => handle(ex, s)(relay(ex, s, hub, limits)))
     )
-    val running = Server.start(s.bind, s.port, routes)
+    // Iteration 2, step 3: workers on loopback only. Keys and address ranges come in step 4.
+    val webSockets: List[Server.WebSocketRoute] = List(
+      (path = WorkerPath, accept = up => if isLoopback(up.remoteAddress) then Right(hub.endpoint()) else Left(403))
+    )
+    val running = Server.start(s.bind, s.port, routes, webSockets)
     println(s"[gateway] modlypass gateway $Version on http://${s.bind}:${running.port}$Prefix/  backend ${s.backend}")
     if s.bind != "127.0.0.1" then
       println(s"[gateway] NOTE: bound to ${s.bind}: info page and health are reachable from the network; the relay stays loopback-only")
@@ -336,7 +346,7 @@ object Gateway {
     else if ex.method != "GET" && ex.method != "HEAD" then respond(ex, 405, """{"error":"method not allowed"}""")
     else send(ex, 200, "text/html; charset=utf-8", infoPageHtml)
 
-  private def health(ex: Exchange, s: Settings): Outcome =
+  private def health(ex: Exchange, s: Settings, hub: WorkerHub): Outcome =
     val probe: Either[String, Unit] =
       try
         val req = HttpRequest.newBuilder(URI.create(s"${s.backend}/v1/models")).timeout(Duration.ofSeconds(5)).GET().build()
@@ -344,18 +354,90 @@ object Gateway {
         if res.statusCode() / 100 == 2 then Right(()) else Left(s"backend answered HTTP ${res.statusCode()}")
       catch case e: Exception => Left(s"backend unreachable: ${e.getClass.getSimpleName}")
     val uptime = Duration.between(startedAt, Instant.now()).toSeconds
-    respond(ex, if probe.isRight then 200 else 503, healthJson(probe, uptime))
+    val st = hub.status
+    respond(ex, if st.workers > 0 || probe.isRight then 200 else 503, healthJson(probe, uptime, st.workers, st.waiting))
 
-  private def relay(ex: Exchange, s: Settings): Outcome =
+  /** A connected worker first; the backend URL (the SSH tunnel) only when no worker is connected. */
+  private def relay(ex: Exchange, s: Settings, hub: WorkerHub, limits: WorkerHub.Limits): Outcome =
     if !isLoopback(ex.remoteAddress) then respond(ex, 403, """{"error":"relay is loopback-only"}""")
-    else backendUri(s.backend, ex.path, ex.rawQuery) match
-      case None => respond(ex, 404, """{"error":"not found"}""")
-      case Some(target) => forward(ex, target)
+    else (backendUri(s.backend, ex.path, ex.rawQuery), Routing.workerPath(Prefix, ex.path, ex.rawQuery)) match
+      case (Some(target), Some(workerPath)) =>
+        val t0 = System.nanoTime()
+        val requestBody = ex.readBody()
+        val facts = requestFacts(requestBody)
+        def withFacts(o: Outcome) = o.copy(model = facts.model, stream = facts.stream)
+        hub.acquire(() => ex.clientGone) match
+          case Left(WorkerHub.Refusal.NoWorker) => forward(ex, target, requestBody, facts)
+          case Left(WorkerHub.Refusal.Busy) =>
+            withFacts(respond(ex, 503, """{"error":"all model slots are busy and the queue is full; try again in a minute"}"""))
+          case Left(WorkerHub.Refusal.TimedOut) =>
+            withFacts(respond(ex, 503, """{"error":"waited too long for a free model slot; try again in a minute"}"""))
+          case Left(WorkerHub.Refusal.ClientGone) =>
+            withFacts(Outcome(status = 499, bytes = 0L, firstByteMs = -1L)) // 499: client closed, as nginx logs it
+          case Right(worker) =>
+            try withFacts(viaWorker(ex, hub, worker, workerPath, requestBody, limits, t0))
+            finally hub.release(worker)
+      case _ => respond(ex, 404, """{"error":"not found"}""")
 
-  private def forward(ex: Exchange, target: URI): Outcome =
+  /** Run the request on a worker and stream its events to the client. */
+  private def viaWorker(ex: Exchange, hub: WorkerHub, worker: WorkerHub.Worker, path: String,
+      requestBody: Array[Byte], limits: WorkerHub.Limits, t0: Long): Outcome =
+    import WorkerHub.Event
+    val body =
+      if requestBody.isEmpty then Right(ujson.Null)
+      else try Right(ujson.read(requestBody)) catch case scala.util.control.NonFatal(_) => Left("request body is not JSON")
+    body match
+      case Left(msg) => respond(ex, 400, s"""{"error":${jsonString(msg)}}""")
+      case Right(json) =>
+        val (id, events) = hub.submit(worker, ex.method, path, json)
+        events.takeWithin(limits.firstEventWithin) match
+          case None =>
+            hub.cancel(worker, id)
+            respond(ex, 504, """{"error":"the model did not answer in time"}""")
+          case Some(Event.Lost) => respond(ex, 502, """{"error":"the model worker was lost"}""")
+          case Some(Event.Failed(message)) => respond(ex, 502, s"""{"error":${jsonString(message)}}""")
+          case Some(Event.Started(status, contentType)) =>
+            val out = ex.startStream(status, Seq("Content-Type" -> contentType, "Cache-Control" -> "no-cache"))
+            val firstByteMs = (System.nanoTime() - t0) / 1000000
+            val streamed = streamEvents(events, out, limits.betweenEvents, () => hub.cancel(worker, id))
+            Outcome(status = status, bytes = streamed.total, firstByteMs = firstByteMs, usage = usageFromTail(streamed.tail))
+          case Some(_) =>
+            // Data or Done before Started breaks PROTOCOL.md rule 3.
+            hub.cancel(worker, id)
+            respond(ex, 502, """{"error":"the model worker broke the protocol"}""")
+
+  /** Write Data events to the client until Done; stop early (and cancel) if the client is gone,
+    * the worker fails or is lost, or nothing arrives in time. Keeps the end of the reply for
+    * the token counts.
+    */
+  private def streamEvents(events: Concurrent.Fifo[WorkerHub.Event], out: java.io.OutputStream,
+      within: FiniteDuration, cancel: () => Unit): (total: Long, tail: String) =
+    import WorkerHub.Event
+    // Local mutation: a read-and-write loop, as in pipe.
+    var total = 0L
+    var tail = ""
+    var done = false
+    while !done do
+      events.takeWithin(within) match
+        case Some(Event.Data(text)) =>
+          val bytes = text.getBytes(java.nio.charset.StandardCharsets.UTF_8)
+          try
+            out.write(bytes)
+            out.flush()
+            total += bytes.length
+            tail = (tail + text).takeRight(TailBytes)
+          catch case _: java.io.IOException =>
+            cancel()
+            done = true
+        case Some(Event.Done) => done = true
+        case Some(_) => done = true // Failed or Lost after the start: the reply is cut short
+        case None =>
+          cancel()
+          done = true
+    (total = total, tail = tail)
+
+  private def forward(ex: Exchange, target: URI, requestBody: Array[Byte], facts: (model: Option[String], stream: Option[Boolean])): Outcome =
     val t0 = System.nanoTime()
-    val requestBody = ex.readBody()
-    val facts = requestFacts(requestBody)
     val builder = HttpRequest.newBuilder(target)
       .timeout(Duration.ofMinutes(10)) // until response headers arrive; a cold model load can take minutes
       .method(ex.method,

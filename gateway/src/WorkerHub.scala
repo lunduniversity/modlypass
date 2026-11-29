@@ -1,0 +1,203 @@
+import java.util.concurrent.locks.ReentrantLock
+import scala.concurrent.duration.*
+import Protocol.{RequestId, ToGateway, ToWorker}
+import Routing.{Admission, Load, WorkerId}
+
+/** The gateway's side of the worker connections (PROTOCOL.md; PRD: workerRouting,
+  * requestCancel): accepts workers over WebSocket, hands out their slots to requests in
+  * first-come order, and passes each request's replies back as events.
+  *
+  * Threads: WebSocket callbacks deliver messages; each client request runs on its own virtual
+  * thread and waits in `acquire` for a slot, then reads its events. The worker list and the
+  * queue of waiting requests are guarded by one lock.
+  */
+final class WorkerHub(limits: WorkerHub.Limits = WorkerHub.Limits(), log: String => Unit = _ => ()) {
+  import WorkerHub.*
+
+  private val lock = ReentrantLock()
+  private val changed = lock.newCondition()
+  // Guarded by lock:
+  private val workers = scala.collection.mutable.LinkedHashMap.empty[WorkerId, Worker]
+  private val queue = java.util.ArrayDeque[java.lang.Long]() // tickets of waiting requests, oldest first
+
+  private val tickets = Concurrent.Counter()
+  private val workerNumbers = Concurrent.Counter()
+  private val requestIds = Concurrent.Counter()
+
+  private def locked[A](body: => A): A =
+    lock.lock()
+    try body
+    finally lock.unlock()
+
+  /** Connected workers and waiting requests, for the health check. */
+  def status: (workers: Int, waiting: Int) = locked((workers = workers.size, waiting = queue.size))
+
+  private def loads: List[Load] = workers.values.map(w => Load(w.id, w.hello.slots, w.busy)).toList
+
+  private def take(id: WorkerId): Worker =
+    val w = workers(id)
+    w.busy += 1
+    w
+
+  // ---------- the relay's side ----------
+
+  /** A slot on a worker, waiting in line if all are busy. The caller must `release` it. */
+  def acquire(clientGone: () => Boolean): Either[Refusal, Worker] = locked {
+    Routing.admit(workers.size, Routing.chooseWorker(loads).isDefined, queue.size, limits.maxWaiting) match
+      case Admission.NoWorker => Left(Refusal.NoWorker)
+      case Admission.Busy => Left(Refusal.Busy)
+      case Admission.Go => Right(take(Routing.chooseWorker(loads).get))
+      case Admission.Wait =>
+        val ticket = java.lang.Long.valueOf(tickets.inc())
+        queue.addLast(ticket)
+        val deadline = System.nanoTime() + limits.maxWait.toNanos
+        // Local mutation: a wait loop on a condition, the standard shape for this.
+        var result: Option[Either[Refusal, Worker]] = None
+        while result.isEmpty do
+          val mine = if queue.peekFirst() == ticket then Routing.chooseWorker(loads) else None
+          result = mine match
+            case Some(id) => Some(Right(take(id)))
+            case None =>
+              val left = deadline - System.nanoTime()
+              if clientGone() then Some(Left(Refusal.ClientGone))
+              else if left <= 0 then Some(Left(Refusal.TimedOut))
+              else
+                changed.await(math.min(left, 1.second.toNanos), java.util.concurrent.TimeUnit.NANOSECONDS)
+                None
+        queue.remove(ticket)
+        changed.signalAll() // the next in line may go now
+        result.get
+  }
+
+  def release(w: Worker): Unit = locked {
+    w.busy -= 1
+    changed.signalAll()
+  }
+
+  /** Send a request to the worker; its replies arrive as events in the returned queue. */
+  def submit(w: Worker, method: String, path: String, body: ujson.Value): (id: RequestId, events: Concurrent.Fifo[Event]) =
+    val id = requestIds.inc()
+    val events = Concurrent.Fifo[Event]()
+    w.inFlight.put(id, events)
+    if w.gone || !w.ws.send(Protocol.encode(ToWorker.Request(id, method, path, body))) then
+      w.inFlight.remove(id)
+      events.tryPut(Event.Lost)
+    (id = id, events = events)
+
+  /** The client went away: tell the worker to stop, and forget the id (PROTOCOL.md rule 4). */
+  def cancel(w: Worker, id: RequestId): Unit =
+    if w.inFlight.remove(id).isDefined && !w.gone then w.ws.send(Protocol.encode(ToWorker.Cancel(id)))
+
+  /** Forget an id whose reply ended on the gateway's side, for example after a timeout. */
+  def forget(w: Worker, id: RequestId): Unit = w.inFlight.remove(id)
+
+  // ---------- the workers' side ----------
+
+  /** The callbacks for one worker connection. */
+  def endpoint(): Server.Endpoint = new Server.Endpoint {
+    @volatile private var ws: Server.WebSocket = null
+    @volatile private var me: Option[Worker] = None
+
+    def onOpen(socket: Server.WebSocket): Unit =
+      ws = socket
+      Concurrent.run {
+        Thread.sleep(limits.helloWithin.toMillis)
+        if me.isEmpty && ws.isOpen then ws.close(1008, "no hello in time")
+      }
+
+    def onText(text: String): Unit =
+      Protocol.decodeToGateway(text) match
+        case Left(_) => ws.close(1002, "bad message")
+        case Right(h: ToGateway.Hello) =>
+          if me.isDefined then ws.close(1002, "hello sent twice") else welcome(h)
+        case Right(m) =>
+          me match
+            case None => ws.close(1002, "hello must come first")
+            case Some(w) => deliver(w, m)
+
+    override def onPong(): Unit = me.foreach(_.lastPong = System.nanoTime())
+
+    def onClose(code: Int, reason: String): Unit = me.foreach(w => lost(w, s"closed with $code"))
+
+    private def welcome(h: ToGateway.Hello): Unit =
+      (Protocol.negotiate(h.protocol, Protocol.Version, Protocol.Version), Routing.checkSlots(h.slots)) match
+        case (None, _) => ws.close(4000, s"accepted protocol versions: ${Protocol.Version}")
+        case (_, Left(m)) => ws.close(1002, m)
+        case (Some(v), Right(_)) =>
+          val w = Worker(s"w${workerNumbers.inc()}", h, ws)
+          // Welcome first: no request may reach the worker before it (PROTOCOL.md rule 1).
+          if ws.send(Protocol.encode(ToWorker.Welcome(w.id, v))) then
+            me = Some(w)
+            locked {
+              workers(w.id) = w
+              changed.signalAll()
+            }
+            log(s"worker ${w.id} connected: model=${Gateway.safeToken(h.model)} slots=${h.slots} node=${Gateway.safeToken(h.node)} gpu=${Gateway.safeToken(h.gpu)}")
+            heartbeat(w)
+  }
+
+  private def deliver(w: Worker, m: ToGateway): Unit =
+    m match
+      case ToGateway.Start(id, status, contentType) => w.inFlight.get(id).foreach(_.tryPut(Event.Started(status, contentType)))
+      case ToGateway.Chunk(id, data) => w.inFlight.get(id).foreach(_.tryPut(Event.Data(data)))
+      case ToGateway.End(id) => w.inFlight.remove(id).foreach(_.tryPut(Event.Done))
+      case ToGateway.Failed(id, message) => w.inFlight.remove(id).foreach(_.tryPut(Event.Failed(message)))
+      case _: ToGateway.Hello => () // handled before
+
+  /** The worker is gone: no new requests, and every request in flight learns it. */
+  private def lost(w: Worker, why: String): Unit =
+    val first = locked {
+      val was = !w.gone
+      w.gone = true
+      workers.remove(w.id)
+      changed.signalAll()
+      was
+    }
+    if first then
+      w.inFlight.snapshot.foreach((id, events) => { w.inFlight.remove(id); events.tryPut(Event.Lost) })
+      log(s"worker ${w.id} lost: $why")
+
+  /** Ping regularly; a worker that does not answer in time counts as lost (PROTOCOL.md rule 5). */
+  private def heartbeat(w: Worker): Unit = Concurrent.run {
+    while !w.gone do
+      Thread.sleep(limits.pingEvery.toMillis)
+      if !w.gone then
+        if System.nanoTime() - w.lastPong > limits.pongTimeout.toNanos then
+          w.ws.close(1008, "no pong in time")
+          lost(w, "no pong in time")
+        else w.ws.ping()
+  }
+}
+
+object WorkerHub {
+
+  final case class Limits(
+    maxWaiting: Int = 20,
+    maxWait: FiniteDuration = 5.minutes,
+    helloWithin: FiniteDuration = 10.seconds,
+    pingEvery: FiniteDuration = 20.seconds,
+    pongTimeout: FiniteDuration = 60.seconds,
+    firstEventWithin: FiniteDuration = 10.minutes,
+    betweenEvents: FiniteDuration = 10.minutes
+  )
+
+  /** Why a request got no slot. */
+  enum Refusal { case NoWorker, Busy, TimedOut, ClientGone }
+
+  /** What happens to one request on a worker. */
+  enum Event {
+    case Started(status: Int, contentType: String)
+    case Data(text: String)
+    case Done
+    case Failed(message: String)
+    case Lost
+  }
+
+  /** A connected worker. Mutable parts are guarded by the hub's lock or are thread-safe. */
+  final class Worker private[WorkerHub] (val id: WorkerId, val hello: ToGateway.Hello, private[WorkerHub] val ws: Server.WebSocket) {
+    private[WorkerHub] var busy = 0
+    @volatile private[WorkerHub] var gone = false
+    @volatile private[WorkerHub] var lastPong: Long = System.nanoTime()
+    private[WorkerHub] val inFlight = Concurrent.KeyValueStore[RequestId, Concurrent.Fifo[Event]]()
+  }
+}

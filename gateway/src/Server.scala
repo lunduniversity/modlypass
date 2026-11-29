@@ -1,27 +1,42 @@
-import java.net.InetAddress
+import java.net.{InetAddress, InetSocketAddress}
+import scala.util.control.NonFatal
 import org.eclipse.jetty.server.{Handler, HttpConfiguration, HttpConnectionFactory, Request, Response, ServerConnector}
 import org.eclipse.jetty.io.Content
 import org.eclipse.jetty.util.Callback
 import org.eclipse.jetty.util.thread.QueuedThreadPool
+import org.eclipse.jetty.websocket.api.{Session, Callback as WsCallback}
+import org.eclipse.jetty.websocket.api.annotations.{OnWebSocketClose, OnWebSocketError, OnWebSocketMessage, OnWebSocketOpen, OnWebSocketPong, WebSocket as WebSocketAnnotation}
+import org.eclipse.jetty.websocket.server.{ServerWebSocketContainer, WebSocketUpgradeHandler}
 
 /** A thin Scala facade over Jetty 12 with only what the gateway uses. No Jetty type appears
   * outside this file, so the gateway reads as plain Scala and another server would mean
   * rewriting this file only (PRD: Feature serverFacade, Design serverLib).
   *
-  * Handlers are plain blocking functions that run on virtual threads. A handler gets an
+  * HTTP handlers are plain blocking functions that run on virtual threads. A handler gets an
   * Exchange, reads the request and sends exactly one reply: a whole text, a redirect, or a
   * stream that is written piece by piece.
+  *
+  * WebSocket endpoints are accepted or refused at the upgrade, then get callbacks for open,
+  * text, pong and close. Callbacks should return quickly; the next message is delivered after.
   */
 object Server {
 
   /** One request and its reply. Not thread-safe: used by the handler's own thread only. */
   final class Exchange private[Server] (request: Request, response: Response) {
+    @volatile private var gone = false
+    request.addFailureListener(_ => gone = true)
+
     def method: String = request.getMethod
     def path: String = Request.getPathInContext(request)
     def rawQuery: Option[String] = Option(request.getHttpURI.getQuery)
     def header(name: String): Option[String] = Option(request.getHeaders.get(name))
     def remoteAddress: InetAddress = InetAddress.getByName(Request.getRemoteAddr(request))
     def readBody(): Array[Byte] = Content.Source.asInputStream(request).readAllBytes()
+
+    /** True once the server has noticed that the client's connection failed. Best effort: a
+      * silent client may only be noticed at the next write.
+      */
+    def clientGone: Boolean = gone
 
     /** A whole reply. For HEAD only the headers are sent. Returns the number of body bytes sent. */
     def respond(status: Int, contentType: String, body: String): Long =
@@ -56,6 +71,77 @@ object Server {
   def routeFor(routes: Seq[Route], path: String): Option[Route] =
     routes.filter(r => path.startsWith(r.prefix)).maxByOption(_.prefix.length)
 
+  // ---------- WebSocket ----------
+
+  /** What is known about a WebSocket upgrade request before it is accepted. */
+  final class Upgrade private[Server] (request: Request) {
+    def remoteAddress: InetAddress = InetAddress.getByName(Request.getRemoteAddr(request))
+    def header(name: String): Option[String] = Option(request.getHeaders.get(name))
+  }
+
+  /** One open WebSocket. Safe to use from several threads; `send` blocks until the message is
+    * written and returns false if it could not be.
+    */
+  final class WebSocket private[Server] (session: Session) {
+    private val sendLock = new Object
+
+    def send(text: String): Boolean =
+      sendLock.synchronized {
+        try
+          WsCallback.Completable.`with`(c => session.sendText(text, c)).get(30, java.util.concurrent.TimeUnit.SECONDS)
+          true
+        catch case NonFatal(_) => false
+      }
+
+    def ping(): Unit = session.sendPing(java.nio.ByteBuffer.allocate(0), WsCallback.NOOP)
+    def close(code: Int, reason: String): Unit = session.close(code, reason, WsCallback.NOOP)
+    def isOpen: Boolean = session.isOpen
+    def remoteAddress: Option[InetAddress] = session.getRemoteSocketAddress match
+      case a: InetSocketAddress => Option(a.getAddress)
+      case _ => None
+  }
+
+  /** Callbacks for one WebSocket connection. */
+  trait Endpoint {
+    def onOpen(ws: WebSocket): Unit
+    def onText(text: String): Unit
+    def onPong(): Unit = ()
+    def onClose(code: Int, reason: String): Unit
+  }
+
+  /** A WebSocket route: an exact path, and a decision at the upgrade: an HTTP status to refuse
+    * with, or the endpoint that handles the connection.
+    */
+  type WebSocketRoute = (path: String, accept: Upgrade => Either[Int, Endpoint])
+
+  /** Connects Jetty's callbacks to an Endpoint. Uses Jetty's annotations rather than its
+    * Session.Listener interface: Scala generates forwarders for the interface's default
+    * methods, which Jetty then reads as conflicting frame and ping handlers.
+    * Binary frames are a protocol error (PROTOCOL.md) and close the connection with 1002.
+    */
+  @WebSocketAnnotation
+  final class JettyAdapter(ep: Endpoint) {
+    @volatile private var session: Session = null
+
+    @OnWebSocketOpen def onOpen(s: Session): Unit =
+      session = s
+      ep.onOpen(WebSocket(s))
+
+    @OnWebSocketMessage def onText(text: String): Unit = ep.onText(text)
+
+    @OnWebSocketMessage def onBinary(payload: java.nio.ByteBuffer, callback: WsCallback): Unit =
+      callback.succeed()
+      if session != null then session.close(1002, "binary frames are not allowed", WsCallback.NOOP)
+
+    @OnWebSocketPong def onPong(payload: java.nio.ByteBuffer): Unit = ep.onPong()
+
+    @OnWebSocketClose def onClose(code: Int, reason: String): Unit = ep.onClose(code, reason)
+
+    @OnWebSocketError def onError(cause: Throwable): Unit = () // onClose follows
+  }
+
+  // ---------- start ----------
+
   final class Running private[Server] (jetty: org.eclipse.jetty.server.Server, connector: ServerConnector) {
     /** The port actually listened on (useful when started with port 0). */
     def port: Int = connector.getLocalPort
@@ -64,10 +150,19 @@ object Server {
     def join(): Unit = jetty.join()
   }
 
-  /** Start listening. `idleTimeoutMs` must exceed the longest silence in a reply, such as a
-    * cold model load before the first token.
+  /** Start listening. `idleTimeoutMs` must exceed the longest silence in an HTTP reply, such as
+    * a cold model load before the first token. WebSocket messages may be up to
+    * `maxMessageBytes`; larger ones close the connection with 1009.
     */
-  def start(bind: String, port: Int, routes: Seq[Route], idleTimeoutMs: Long = 10 * 60 * 1000): Running =
+  def start(
+    bind: String,
+    port: Int,
+    routes: Seq[Route],
+    webSockets: Seq[WebSocketRoute] = Nil,
+    idleTimeoutMs: Long = 10 * 60 * 1000,
+    maxMessageBytes: Long = 16L * 1024 * 1024,
+    webSocketIdleTimeoutMs: Long = 90 * 1000
+  ): Running =
     val pool = QueuedThreadPool()
     pool.setName("gateway")
     pool.setVirtualThreadsExecutor(java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor())
@@ -79,7 +174,8 @@ object Server {
     connector.setPort(port)
     connector.setIdleTimeout(idleTimeoutMs)
     jetty.addConnector(connector)
-    jetty.setHandler(new Handler.Abstract {
+
+    val httpHandler = new Handler.Abstract {
       override def handle(request: Request, response: Response, callback: Callback): Boolean =
         val ex = Exchange(request, response)
         routeFor(routes, ex.path) match
@@ -88,9 +184,25 @@ object Server {
             try
               route.handler(ex)
               callback.succeeded()
-            catch case scala.util.control.NonFatal(e) => callback.failed(e)
+            catch case NonFatal(e) => callback.failed(e)
             true
+    }
+
+    val upgrades = WebSocketUpgradeHandler.from(jetty, (c: ServerWebSocketContainer) => {
+      c.setMaxTextMessageSize(maxMessageBytes)
+      c.setIdleTimeout(java.time.Duration.ofMillis(webSocketIdleTimeoutMs))
+      webSockets.foreach { r =>
+        c.addMapping(r.path, (req, res, cb) =>
+          r.accept(Upgrade(req)) match
+            case Left(status) =>
+              Response.writeError(req, res, cb, status)
+              null
+            case Right(ep) => JettyAdapter(ep)
+        )
+      }
     })
+    upgrades.setHandler(httpHandler)
+    jetty.setHandler(upgrades)
     jetty.start()
     Running(jetty, connector)
 }

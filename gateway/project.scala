@@ -6,5 +6,6 @@
 //> using file ../common/src
 //> using dep com.lihaoyi::upickle:4.4.3
 //> using dep org.eclipse.jetty:jetty-server:12.1.15
+//> using dep org.eclipse.jetty.websocket:jetty-websocket-jetty-server:12.1.15
 //> using dep org.eclipse.jetty:jetty-slf4j-impl:12.1.15
 //> using test.dep org.scalameta::munit:1.3.6
