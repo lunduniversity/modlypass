@@ -520,6 +520,8 @@ Open questions we investigate with measurements before anything is decided. We a
   * Spec: Two or three candidate models from Issue: smarterModel and qwen3-coder:30b as the baseline do the same small set of OpenCode tasks with tool calls on an A40. Record whether each task succeeds, the number of turns, speed and GPU memory.
   * Spec: The tasks match what students do in the requirements engineering course: Scala programs run with scala-cli, and spec-driven development with reqT-lang (write and change a PRD.md, check it with the reqT parser, trace features to tests).
   * Comment: Of special interest: inkling2Mini against qwen38Dense, the two smartest candidates that fit.
+  * Spec: The client is a second dimension: each model does the same tasks in both OpenCode and Pi, a few runs per combination. Record, besides success, the tokens per completed task from the gateway log (prompt and completion), extra requests such as session titles, and how much hidden reasoning a thinking model produces.
+  * Why: On 2026-11-29 each model behaved about the same in both clients, but Pi used a smaller system prompt (about 2k to 4k tokens against 8k) and no title request, which matters when a class shares one GPU. OpenCode asks before running commands, which may matter for students. One run per combination is too little to recommend a client.
   * Comment: Can run as soon as there is a GPU job; it does not need keys. Listed here so the result is known before the course pilot.
 
 * Test: parallelSlots relatesTo Issue: contextSize
