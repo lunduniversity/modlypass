@@ -74,6 +74,22 @@ class ServerTest extends munit.FunSuite {
     }
   }
 
+  test("a stream's status and headers reach the client before the first piece") {
+    val release = java.util.concurrent.CountDownLatch(1)
+    val routes: Seq[Route] = Seq((prefix = "/s", handler = ex =>
+      val out = ex.startStream(200, Seq("Content-Type" -> "text/event-stream"))
+      release.await(5, java.util.concurrent.TimeUnit.SECONDS)
+      out.write("late\n".getBytes); out.flush()
+    ))
+    withServer(routes) { r =>
+      val res = client.sendAsync(HttpRequest.newBuilder(URI.create(s"http://127.0.0.1:${r.port}/s")).build(),
+        HttpResponse.BodyHandlers.ofInputStream()).get(3, java.util.concurrent.TimeUnit.SECONDS)
+      assertEquals(res.statusCode(), 200) // before the handler has written anything
+      release.countDown()
+      res.body().close()
+    }
+  }
+
   test("a handler that throws gives a server error, and the server keeps serving") {
     val routes: Seq[Route] = Seq(
       (prefix = "/boom", handler = _ => throw RuntimeException("boom")),

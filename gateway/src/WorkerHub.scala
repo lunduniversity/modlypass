@@ -34,10 +34,10 @@ final class WorkerHub(limits: WorkerHub.Limits = WorkerHub.Limits(), log: String
 
   private def loads: List[Load] = workers.values.map(w => Load(w.id, w.hello.slots, w.busy)).toList
 
-  private def take(id: WorkerId): Worker =
+  private def take(id: WorkerId): Slot =
     val w = workers(id)
     w.busy += 1
-    w
+    Slot(w)
 
   /** The gateway is stopping: close every worker connection with 1001 (PROTOCOL.md, sequence 5). */
   def shutdown(): Unit =
@@ -47,7 +47,7 @@ final class WorkerHub(limits: WorkerHub.Limits = WorkerHub.Limits(), log: String
   // ---------- the relay's side ----------
 
   /** A slot on a worker, waiting in line if all are busy. The caller must `release` it. */
-  def acquire(clientGone: () => Boolean): Either[Refusal, Worker] = locked {
+  def acquire(clientGone: () => Boolean): Either[Refusal, Slot] = locked {
     Routing.admit(workers.size, Routing.chooseWorker(loads).isDefined, queue.size, limits.maxWaiting) match
       case Admission.NoWorker => Left(Refusal.NoWorker)
       case Admission.Busy => Left(Refusal.Busy)
@@ -57,7 +57,7 @@ final class WorkerHub(limits: WorkerHub.Limits = WorkerHub.Limits(), log: String
         queue.addLast(ticket)
         val deadline = System.nanoTime() + limits.maxWait.toNanos
         // Local mutation: a wait loop on a condition, the standard shape for this.
-        var result: Option[Either[Refusal, Worker]] = None
+        var result: Option[Either[Refusal, Slot]] = None
         while result.isEmpty do
           val mine = if queue.peekFirst() == ticket then Routing.chooseWorker(loads) else None
           result = mine match
@@ -74,16 +74,22 @@ final class WorkerHub(limits: WorkerHub.Limits = WorkerHub.Limits(), log: String
         result.get
   }
 
-  def release(w: Worker): Unit = locked {
-    w.busy -= 1
-    changed.signalAll()
-  }
+  /** Give the slot back. Safe to call more than once: only the first call counts, so a slot can be
+    * freed early (a client that stopped reading) and again when the handler finishes.
+    */
+  def release(slot: Slot): Unit =
+    if slot.released.compareAndSet(false, true) then locked {
+      slot.worker.busy -= 1
+      changed.signalAll()
+    }
 
   /** Send a request to the worker; its replies arrive as events in the returned queue. */
-  def submit(w: Worker, method: String, path: String, body: ujson.Value): (id: RequestId, events: Concurrent.Fifo[Event]) =
+  def submit(slot: Slot, method: String, path: String, body: ujson.Value): (id: RequestId, events: Concurrent.Fifo[Event]) =
+    val w = slot.worker
     val id = requestIds.inc()
-    val events = Concurrent.Fifo[Event]()
-    w.inFlight.put(id, events)
+    // Bounded: a client that reads more slowly than the model writes must not fill the memory.
+    val events = Concurrent.Fifo[Event](limits.maxBufferedEvents)
+    w.inFlight.put(id, InFlight(events, slot))
     if w.gone || !w.ws.send(Protocol.encode(ToWorker.Request(id, method, path, body))) then
       w.inFlight.remove(id)
       events.tryPut(Event.Lost)
@@ -143,11 +149,26 @@ final class WorkerHub(limits: WorkerHub.Limits = WorkerHub.Limits(), log: String
 
   private def deliver(w: Worker, m: ToGateway): Unit =
     m match
-      case ToGateway.Start(id, status, contentType) => w.inFlight.get(id).foreach(_.tryPut(Event.Started(status, contentType)))
-      case ToGateway.Chunk(id, data) => w.inFlight.get(id).foreach(_.tryPut(Event.Data(data)))
-      case ToGateway.End(id) => w.inFlight.remove(id).foreach(_.tryPut(Event.Done))
-      case ToGateway.Failed(id, message) => w.inFlight.remove(id).foreach(_.tryPut(Event.Failed(message)))
+      case ToGateway.Start(id, status, contentType) => offer(w, id, Event.Started(status, contentType))
+      case ToGateway.Chunk(id, data) => offer(w, id, Event.Data(data))
+      case ToGateway.End(id) => offer(w, id, Event.Done); w.inFlight.remove(id)
+      case ToGateway.Failed(id, message) => offer(w, id, Event.Failed(message)); w.inFlight.remove(id)
       case _: ToGateway.Hello => () // handled before
+
+  /** Pass an event on. If the client has fallen too far behind, stop the request on the worker
+    * and end the reply, rather than buffering without limit.
+    */
+  private def offer(w: Worker, id: RequestId, event: Event): Unit =
+    w.inFlight.get(id).foreach { entry =>
+      if !entry.events.tryPut(event) then
+        // Called from a WebSocket callback, which must not wait: send the cancel elsewhere.
+        // The slot is freed now, not when the handler's blocked write to the client gives up.
+        Concurrent.run(cancel(w, id))
+        release(entry.slot)
+        entry.events.drain()
+        entry.events.tryPut(Event.Failed("the client reads too slowly"))
+        log(s"request $id on worker ${w.id} cancelled: the client reads too slowly")
+    }
 
   /** The worker is gone: no new requests, and every request in flight learns it. */
   private def lost(w: Worker, why: String): Unit =
@@ -159,7 +180,7 @@ final class WorkerHub(limits: WorkerHub.Limits = WorkerHub.Limits(), log: String
       was
     }
     if first then
-      w.inFlight.snapshot.foreach((id, events) => { w.inFlight.remove(id); events.tryPut(Event.Lost) })
+      w.inFlight.snapshot.foreach((id, entry) => { w.inFlight.remove(id); entry.events.tryPut(Event.Lost) })
       log(s"worker ${w.id} lost: $why")
 
   /** Ping regularly; a worker that does not answer in time counts as lost (PROTOCOL.md rule 5). */
@@ -183,7 +204,8 @@ object WorkerHub {
     pingEvery: FiniteDuration = 20.seconds,
     pongTimeout: FiniteDuration = 60.seconds,
     firstEventWithin: FiniteDuration = 10.minutes,
-    betweenEvents: FiniteDuration = 10.minutes
+    betweenEvents: FiniteDuration = 10.minutes,
+    maxBufferedEvents: Int = 4096 // per request; chunks are small, so this is a few MB at most
   )
 
   /** Why a request got no slot. */
@@ -203,6 +225,14 @@ object WorkerHub {
     private[WorkerHub] var busy = 0
     @volatile private[WorkerHub] var gone = false
     @volatile private[WorkerHub] var lastPong: Long = System.nanoTime()
-    private[WorkerHub] val inFlight = Concurrent.KeyValueStore[RequestId, Concurrent.Fifo[Event]]()
+    private[WorkerHub] val inFlight = Concurrent.KeyValueStore[RequestId, InFlight]()
   }
+
+  /** One request's use of one of a worker's slots; released exactly once. */
+  final class Slot private[WorkerHub] (val worker: Worker) {
+    private[WorkerHub] val released = java.util.concurrent.atomic.AtomicBoolean(false)
+  }
+
+  /** A request on its way: where its events go, and the slot it holds. */
+  private[WorkerHub] final case class InFlight(events: Concurrent.Fifo[Event], slot: Slot)
 }

@@ -144,6 +144,32 @@ class GatewayWorkerTest extends munit.FunSuite {
     }
   }
 
+  test("a client that does not read makes the gateway cancel instead of buffering without limit") {
+    withGateway(WorkerHub.Limits(maxBufferedEvents = 4)) { (gw, _) =>
+      val w = connected(gw.port)
+      // Its own client: a response nobody reads must not hold up the fake worker's connection.
+      val stalled = HttpClient.newHttpClient()
+      val reply = stalled.sendAsync(HttpRequest.newBuilder(URI.create(s"http://127.0.0.1:${gw.port}/modlypass/v1/chat/completions"))
+        .POST(HttpRequest.BodyPublishers.ofString(chatBody)).build(), HttpResponse.BodyHandlers.ofInputStream())
+      val r = w.nextRequest()
+      w.send(ToGateway.Start(r.id, 200, "text/event-stream"))
+      reply.get() // headers have arrived; the body is never read
+      val big = "x" * 65536
+      val deadline = System.nanoTime() + 20.seconds.toNanos
+      var cancelled = false
+      // Far more than socket buffers hold, so the gateway's writes to the client block.
+      while !cancelled && System.nanoTime() < deadline do
+        w.ws.sendText(Protocol.encode(ToGateway.Chunk(r.id, big)), true).get(5, java.util.concurrent.TimeUnit.SECONDS)
+        cancelled = w.next(1.millis).contains(ToWorker.Cancel(r.id))
+      assert(cancelled, "the gateway kept buffering")
+      // The stalled client's slot is free at once, not after the write to it times out.
+      val next = post(gw.port)
+      val r2 = w.nextRequest()
+      w.answer(r2.id, sse)
+      assertEquals(next.get().statusCode(), 200)
+    }
+  }
+
   test("with one slot a second request waits its turn, and a full queue answers 503 at once") {
     withGateway(WorkerHub.Limits(maxWaiting = 1)) { (gw, _) =>
       val w = connected(gw.port, slots = 1)

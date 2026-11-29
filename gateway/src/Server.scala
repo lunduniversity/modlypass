@@ -55,11 +55,16 @@ object Server {
       response.setStatus(status)
       response.getHeaders.put("Location", location)
 
-    /** Start a reply of unknown length. Each write followed by flush reaches the client at once. */
+    /** Start a reply of unknown length. The status and headers are sent at once, so the client
+      * knows the reply has started even if the first piece takes long (a model loading). Each
+      * write followed by flush reaches the client at once.
+      */
     def startStream(status: Int, headers: Seq[(String, String)]): java.io.OutputStream =
       response.setStatus(status)
       headers.foreach((k, v) => response.getHeaders.put(k, v))
-      Content.Sink.asOutputStream(response)
+      val out = Content.Sink.asOutputStream(response)
+      out.flush()
+      out
   }
 
   type Handler = Exchange => Unit

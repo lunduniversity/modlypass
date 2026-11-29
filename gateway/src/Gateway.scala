@@ -428,22 +428,23 @@ object Gateway {
             withFacts(respond(ex, 503, """{"error":"waited too long for a free model slot; try again in a minute"}"""))
           case Left(WorkerHub.Refusal.ClientGone) =>
             withFacts(Outcome(status = 499, bytes = 0L, firstByteMs = -1L)) // 499: client closed, as nginx logs it
-          case Right(worker) =>
-            try withFacts(viaWorker(ex, hub, worker, workerPath, requestBody, limits, t0))
-            finally hub.release(worker)
+          case Right(slot) =>
+            try withFacts(viaWorker(ex, hub, slot, workerPath, requestBody, limits, t0))
+            finally hub.release(slot)
       case _ => respond(ex, 404, """{"error":"not found"}""")
 
   /** Run the request on a worker and stream its events to the client. */
-  private def viaWorker(ex: Exchange, hub: WorkerHub, worker: WorkerHub.Worker, path: String,
+  private def viaWorker(ex: Exchange, hub: WorkerHub, slot: WorkerHub.Slot, path: String,
       requestBody: Array[Byte], limits: WorkerHub.Limits, t0: Long): Outcome =
     import WorkerHub.Event
+    val worker = slot.worker
     val body =
       if requestBody.isEmpty then Right(ujson.Null)
       else try Right(ujson.read(requestBody)) catch case scala.util.control.NonFatal(_) => Left("request body is not JSON")
     body match
       case Left(msg) => respond(ex, 400, s"""{"error":${jsonString(msg)}}""")
       case Right(json) =>
-        val (id, events) = hub.submit(worker, ex.method, path, json)
+        val (id, events) = hub.submit(slot, ex.method, path, json)
         events.takeWithin(limits.firstEventWithin) match
           case None =>
             hub.cancel(worker, id)
