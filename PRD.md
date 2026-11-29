@@ -150,6 +150,7 @@ listed under it, which are specified further down. Dates are targets, not promis
       * con: Always its own port and server next to the HTTP server: two servers to run, configure and secure.
       * con: WebSocket only; does not replace the HTTP server.
   * Comment: If less code matters more than control, a short spike with cask (a streaming relay plus one WebSocket endpoint, checking that chunks arrive unbuffered) could revisit this choice.
+  * Comment: Jetty is used only behind a thin Scala facade (Feature: serverFacade), so the rest of the gateway reads as plain Scala and a change of server means rewriting one file.
 
 * Design: serverLib helps Goal: lowOperatingEffort
 * Design: serverLib helps Goal: studentsUseCodingModels
@@ -196,6 +197,27 @@ listed under it, which are specified further down. Dates are targets, not promis
 * Variant: ignoreUnknownTypes hurts Goal: honestAvailability
 * Variant: lockstep hurts Goal: lowOperatingEffort
 * Variant: lockstep hurts Goal: honestAvailability
+
+* Design: platform has
+  * Gist: Java 25 and stable Scala 3 with experimental features turned on, so that the compiler can check that pure code stays pure.
+  * Why: The gateway runs everything on virtual threads, and much of the code is written by a coding agent, whose mistakes are more likely late in a long session. A check by the compiler is more reliable than a convention.
+  * Variant: java21 has
+    * Spec: Java 21 LTS, as in iterations 0 and 1.
+    * Comment: A virtual thread inside a synchronized block ties up its carrier thread; the gateway has such blocks.
+  * Variant: java25 has
+    * Spec: Java 25 LTS in all projects (using jvm 25); scala-cli downloads it, so no manual install is needed on any host. (chosen)
+    * Comment: Since Java 24, synchronized no longer pins virtual threads.
+  * Variant: scalaStable has
+    * Spec: The latest stable Scala 3 release, with the -experimental compiler option. (chosen)
+    * Comment: Checked 2026-11-29 that safe mode and spec strings work on 3.10.1 with -experimental.
+  * Variant: scalaNightly has
+    * Spec: Scala 3 nightly builds.
+    * Comment: Some bug fixes earlier, but changes every day; only worth it, pinned to one build, if a specific bug affects us.
+  * Spec: Safe mode (import language.experimental.safe) in files with pure code from iteration 2 on, such as choosing a worker, the queue rules and the key check; then try it on the protocol messages, where the JSON library may need to be marked as safe. If it costs too much in a file, remove the import there and write down why.
+  * Spec: A small trial with spec strings (import language.experimental.magic) on a few functions, such as the server facade and the queue rules, to judge whether they document intent for a coding agent better than ordinary comments.
+
+* Variant: java25 helps Goal: studentsUseCodingModels
+* Variant: scalaNightly hurts Goal: lowOperatingEffort
 
 ## Investigations and ideas
 
@@ -272,12 +294,20 @@ Open questions we investigate with measurements before anything is decided. We a
 
 * Release: iteration2 has
   * Gist: The worker connects out: the worker in the GPU job connects to the gateway over WebSocket as specified in PROTOCOL.md, so the gateway no longer needs an SSH tunnel into the HPC centre.
-  * Constraints: Only the teacher uses it. The worker's connection carries prompts and the worker token, so it uses TLS from the start. First check that a GPU node can reach the gateway host at all.
+  * Constraints: Only the teacher uses it. The worker's connection carries prompts and the worker key, so it uses TLS. Exception until the HTTPS mapping exists: the worker may connect over plain HTTP directly to the gateway's port, with only the teacher's test prompts, a worker key that is replaced when HTTPS works, connections accepted only from the HPC centre's address range (checked by the gateway and by the gateway host's firewall), and the relay still loopback-only. After that, unencrypted worker connections from outside are refused.
+  * Comment: Steps, in order: (1) concurrencyUtils, keyStore and Java 25; (2) serverFacade with the current HTTP relay moved onto it, all existing tests passing; (3) the WebSocket endpoint, the worker's WebSocket client, workerRouting and requestCancel, with gatewayWithFakeWorker and localOllamaWorker; (4) workerKeys and the address check; (5) webSocketSpike and workerReconnects from the HPC centre; (6) jobScript, then release 0.0.3 as a pre-release. Steps 1 to 4 need neither a GPU nor the reverse proxy. The protocol stays at version 1.
   * Feature: reverseWorker
   * Feature: workerProtocol
-  * Feature: workerTokens
+  * Feature: concurrencyUtils
+  * Feature: serverFacade
+  * Feature: workerRouting
+  * Feature: requestCancel
+  * Feature: keyStore
+  * Feature: workerKeys
   * Feature: httpsExposure
   * Feature: jobScript
+  * Test: gatewayWithFakeWorker
+  * Test: localOllamaWorker
   * Test: webSocketSpike
   * Test: workerReconnects
 
@@ -447,38 +477,84 @@ Open questions we investigate with measurements before anything is decided. We a
 
 * Feature: workerProtocol has
   * Spec: JSON messages over WebSocket as specified in PROTOCOL.md: separate message types per direction, request ids, streamed chunks, cancel, heartbeat, close codes, negotiated version. Both sides use the messages in common/src.
-  * Comment: The gateway moves from the JDK HTTP server to Jetty 12 (see Design: serverLib).
+  * Comment: The gateway moves from the JDK HTTP server to Jetty 12 (see Design: serverLib). The worker uses the JDK's own WebSocket and HTTP clients, so it needs no new library. The JDK WebSocket allows one send at a time, so one sender thread takes the worker's outgoing messages from a queue.
 
-* Feature: workerTokens has
-  * Spec: A worker authenticates with a secret token in the Authorization header of the WebSocket upgrade. Only a hash is stored on the gateway. Workers are accepted only from the HPC centre's address ranges, and only over TLS.
+* Feature: concurrencyUtils has
+  * Spec: Thin Scala wrappers in common/src/Concurrent.scala around the JDK's concurrency classes, only those the gateway and worker use: start a virtual thread; a first-in-first-out queue with a maximum size (an add that can be refused) and a take with a time limit; a concurrent key-value map; a counter. The JDK objects stay private inside the wrappers.
+  * Comment: Adapted from the Concurrent object in the teacher's snackomaten project. The fair queue of iteration 3 is one such queue per key, served in turn, rather than a priority heap, because a key's share changes while its requests wait.
+
+* Feature: serverFacade has
+  * Spec: A thin Scala facade in gateway/src/Server.scala over Jetty 12 with only what the gateway uses: routes for GET and POST, a reply that can be streamed in pieces, a WebSocket endpoint with handlers for open, text and close, the client's address and the request headers as plain Scala values, start and stop. Handlers run on virtual threads. No Jetty types outside this file.
+  * Why: The gateway code stays easy to read for a Scala programmer, tests can start the server in-process, and a different server would mean rewriting one file.
+
+* Feature: workerRouting has
+  * Spec: A request goes to a connected worker with a free slot, the least busy first; a worker gets at most as many requests at once as the slots in its hello. If no worker is connected, the backend URL (the SSH tunnel of iterations 0 and 1) is used as a fallback. Requests that find no free slot wait in a first-in-first-out queue in the gateway, at most about 20 requests and about 5 minutes, after which the client gets 503 with a clear message. If a worker is lost in the middle of a reply, that reply ends with an error (PROTOCOL.md, sequence 4); waiting requests wait for another worker. Health is ok when at least one worker is connected or the fallback works, and shows the number of workers and the queue length.
+  * Why: Waiting in the gateway rather than in the model server makes waiting requests cheap to cancel, shows the queue length, and gives one place where the fair queue of iteration 3 replaces the first-in-first-out queue. Several workers from the start are the base for multiBackend.
+
+* Feature: requestCancel has
+  * Spec: When a client goes away during a reply, the gateway sends cancel for that request and frees the slot at once. The worker stops its request to the model server and answers with end or failed. A waiting request whose client goes away is removed from the queue.
+  * Why: Otherwise the GPU keeps generating an answer nobody reads while others wait.
+
+* Feature: keyStore has
+  * Spec: One store for all secrets the gateway accepts, each with a kind (worker key or API key), a name and a creation date. Keys are 32 random bytes written as text with a prefix per kind (mpw_ for worker keys, mpk_ for API keys), shown once when created. The gateway stores only a SHA-256 hash, in a file readable only by its owner, compares in constant time, and reads the file again at each connection attempt so a revoked key stops working at the next reconnect. Admin commands create, list and revoke keys.
+  * Why: Worker keys and the API keys of iteration 3 need the same handling. The word token is kept for model tokens.
+  * Comment: SHA-256 is enough because keys are long and random; slow password hashing is only needed for secrets people choose.
+
+* Feature: workerKeys has
+  * Spec: A worker authenticates with its worker key in the Authorization header of the WebSocket upgrade. One long-lived key per worker identity, not per job. On the HPC side the key is in a file that the worker refuses to use if others can read it. The gateway checks, in order: TLS (or the plain-HTTP exception in iteration 2), that the address is in the HPC centre's ranges (a setting; behind the reverse proxy the forwarded address is used only when the connection comes from the proxy, also a setting), and the key. A failed check gets 403 (address) or 401 (key) without further details, as in PROTOCOL.md; the gateway logs time, address and which check failed, never the key.
   * Why: A fake worker would receive students' prompts.
+  * Comment: Admin command on the gateway host: worker-key new, list and revoke.
 
 * Feature: httpsExposure has
   * Spec: The gateway is reachable over HTTPS through the department's nginx, with buffering off and long read timeouts so streaming works, for both coding agents and workers (WebSocket).
   * Comment: Planned mapping: its own host name to the gateway's port with the path unchanged, so public and tunnel URLs differ only in the host. The gateway listens on all interfaces with BIND 0.0.0.0 (the relay stays loopback-only), and redirects / to the info page. Requested 2026-11-28.
 
 * Feature: jobScript has
-  * Spec: An sbatch script that starts the model server and the worker on a GPU node.
+  * Spec: A thin script that submits the worker as a batch job with sbatch, using the same settings file as the interactive start (account, partition, time, one GPU, 8 cores), plus the gateway URL and the worker key file. Output goes to a log file per job. Slurm signals the job two minutes before its time limit; the worker then closes its connection with close code 1001 and the gateway stops sending it requests. The interactive start stays for debugging.
   * Comment: At LUNARC on the A40 nodes (gpua40), possibly on an A40 reserved for the course; the A100 nodes are busy with production jobs. Choosing the partition from the current queue can be done in Scala in the worker rather than in bash.
+  * Comment: Iteration 2: started by hand, default time 8 hours. Scheduled service hours, finishing replies before closing, and handing over to the next job without a gap belong to the course pilot. At 8 cores for 14 hours a day the service needs about 3,400 core-hours a month if jobs are charged per requested core; waiting in the queue is the bigger risk.
 
 * Feature: reverseWorker requires
   * Feature: workerProtocol
-  * Feature: workerTokens
+  * Feature: workerKeys
+  * Feature: workerRouting
   * Feature: httpsExposure
-* Feature: workerProtocol requires Feature: sharedCode
+* Feature: workerProtocol requires
+  * Feature: sharedCode
+  * Feature: concurrencyUtils
+* Feature: workerRouting requires
+  * Feature: serverFacade
+  * Feature: concurrencyUtils
+* Feature: requestCancel requires Feature: workerRouting
+* Feature: workerKeys requires Feature: keyStore
+* Feature: apiKeys requires Feature: keyStore
 * Feature: reverseWorker helps Goal: lowOperatingEffort
 * Feature: reverseWorker helps Goal: honestAvailability
 * Feature: reverseWorker helps Goal: policyCompliance
-* Feature: workerTokens helps Goal: privacy
+* Feature: workerKeys helps Goal: privacy
+* Feature: requestCancel helps Goal: fairSharing
+* Feature: workerRouting helps Goal: fairSharing
+
+* Test: gatewayWithFakeWorker has
+  * Spec: An automatic test that starts the gateway through the server facade and a fake worker in the same program. The fake worker connects over WebSocket and answers with a few fixed chunks. Checks: a streamed request goes through; a request is cancelled when its client goes away; a request waits when all slots are busy, and gets 503 when the queue is full; a wrong key gets 401. Runs with the build script, without a GPU or model server.
+
+* Test: localOllamaWorker has
+  * Spec: By hand on the teacher's machine: the real worker connects to a local gateway and relays to a local Ollama with a small model; OpenCode works through it as in iteration 1.
+
+* Test: gatewayWithFakeWorker verifies Feature: workerRouting
+* Test: gatewayWithFakeWorker verifies Feature: requestCancel
+* Test: gatewayWithFakeWorker verifies Feature: workerKeys
+* Test: localOllamaWorker verifies Feature: reverseWorker
 
 * Test: webSocketSpike has
   * Spec: The first step of iteration 2: a minimal WebSocket client on a GPU node connects through the department's nginx to a minimal endpoint on the gateway host, exchanges messages, and stays connected through at least ten minutes without traffic other than pings.
+  * Comment: Until the nginx mapping exists, over plain HTTP directly to the gateway host under the exception in the iteration 2 constraints.
   * Why: Firewalls and proxies may refuse the WebSocket upgrade or cut idle connections; better to know before building the real worker connection.
 
 * Test: webSocketSpike verifies Feature: reverseWorker
 
 * Test: workerReconnects has
-  * Spec: With the worker connected out, a streamed request works as in iteration 1. After a gateway restart the worker reconnects by itself. When the job ends, health turns to 503 within a minute. A request the client cancels stops on the model server.
+  * Spec: With the worker connected out, a streamed request works as in iteration 1. After a gateway restart the worker reconnects by itself. When the job ends, health turns to 503 within a minute. A request the client cancels stops on the model server: start a long answer, cancel it in OpenCode, and check with nvidia-smi that GPU use drops within a few seconds.
 
 * Test: workerReconnects verifies Feature: reverseWorker
 
@@ -486,6 +562,7 @@ Open questions we investigate with measurements before anything is decided. We a
 
 * Feature: apiKeys has
   * Spec: Every request must carry a valid key in the Authorization header. Only a hash of each key is stored. A key can be revoked.
+  * Comment: Uses the keyStore of iteration 2 with the kind API key; a worker key is never accepted for API requests, nor an API key for the worker connection.
 
 * Feature: adminKeyCommand has
   * Spec: An admin command creates, lists and revokes keys, one per user.

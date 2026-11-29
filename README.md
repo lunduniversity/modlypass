@@ -144,7 +144,7 @@ The same principle applies at the HPC centre: the model server on the GPU node l
 `localhost`, so other cluster users cannot reach it. In iterations 0 and 1 the gateway reaches it
 through an SSH tunnel, which makes requests appear to come from loopback on the node, so SSH
 login is the access control on that side. From iteration 2 a worker next to the model server
-connects out to the gateway instead, over TLS and with a secret worker token
+connects out to the gateway instead, over TLS and with a secret worker key
 ([`PROTOCOL.md`](PROTOCOL.md)).
 
 **API keys** (from iteration 3). Every request must carry a personal key in the `Authorization`
@@ -258,9 +258,12 @@ January 2027 and students get their keys at the first lecture).
       token counts; info page; worker warm-up; `scala build.scala` and shared code in `common/`;
       measurements with prompts up to 65k tokens and 128k context (see PRD.md). The vLLM trial
       moved to the course pilot.
-- [ ] **Iteration 2, the worker connects out:** [`PROTOCOL.md`](PROTOCOL.md) (reviewed; messages
-      implemented and tested), WebSocket transport, Jetty 12 in the gateway, worker tokens, HTTPS
-      through the department's nginx, Slurm job script.
+- [ ] **Iteration 2, the worker connects out** (planned 2026-11-29, ends as 0.0.3):
+      [`PROTOCOL.md`](PROTOCOL.md) (reviewed; messages implemented and tested), WebSocket
+      transport, Jetty 12 behind a thin Scala facade, a request queue in the gateway with several
+      workers and cancel, worker keys in a key store shared with the later API keys, HTTPS
+      through the department's nginx, Slurm job script; Java 25 and Scala safe mode for pure
+      code. Steps and decisions in `PRD.md`.
 - [ ] **Iteration 3, several users:** API keys, admin command, one request at a time per key, fair
       queue, usage per key; two OpenCode clients at once.
 - [ ] **Course pilot:** GPU-second budgets, `GET /me`, student messages, offline message, several

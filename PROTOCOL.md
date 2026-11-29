@@ -41,10 +41,13 @@ that serves them. Why we chose this, and links to the API documentation: `Design
 ## Transport
 
 - The worker connects to `wss://<gateway>/modlypass/worker` (WebSocket, RFC 6455), normally
-  through the department's reverse proxy, which terminates TLS.
+  through the department's reverse proxy, which terminates TLS. (Until that exists, iteration 2
+  allows plain `ws://` directly to the gateway's port under the conditions in `PRD.md`.)
 - **Authentication is done before the WebSocket opens:** the upgrade request carries
-  `Authorization: Bearer <worker token>`. A missing or unknown token gives `401`, a source address
-  outside the allowed ranges gives `403`, and no socket is opened.
+  `Authorization: Bearer <worker key>`. A source address outside the allowed ranges gives `403`,
+  a missing or unknown key gives `401`, and no socket is opened. A worker key is a secret of the
+  kind worker in the gateway's key store; an API key is never accepted here. ("Token" in this
+  document means only model tokens.)
 - Every message is one UTF-8 **text frame** holding one JSON object. The field `type` says which
   message it is. Binary frames are a protocol error.
 - Unknown fields are ignored and an unknown `type` is a protocol error; see
@@ -99,8 +102,8 @@ show them.
 sequenceDiagram
     participant W as worker
     participant G as gateway
-    W->>G: WebSocket upgrade, Authorization: Bearer token
-    alt bad token or address
+    W->>G: WebSocket upgrade, Authorization: Bearer worker key
+    alt bad address or key
         G-->>W: 401 / 403, no socket
         Note over W: retry with backoff
     else accepted
