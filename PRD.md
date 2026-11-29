@@ -231,7 +231,7 @@ Open questions we investigate with measurements before anything is decided. We a
     * Comment: Released October 2026; no independent results yet.
   * Idea: inkling2Mini has
     * Spec: inkling-2-mini:26b-a5b: 26B with about 5B active, about 20 GB, 1M context, tool calls, Apache-2.0. Reports SWE-bench Verified 79.2.
-    * Comment: Very new. Built for 4-bit floating-point hardware that the A40 lacks, so check speed and quality of the Ollama build on an A40.
+    * Comment: Very new. Built for 4-bit floating-point hardware that the A40 lacks, so check speed and quality of the Ollama build on an A40. Needs Ollama 0.40.18 or later according to Ollama's announcement; the HPC centre's module is older, so a newer module must be requested.
   * Idea: qwen38Dense has
     * Spec: qwen3.8:27b: 27B dense, about 18 GB, 256k context, tool calls, Apache-2.0. Reports the highest coding scores of the candidates that fit (Terminal-Bench 2.1 73.0).
     * Comment: Dense, so about nine times more work per token than a 3B-active model: likely too slow for a whole class, but perhaps a smart option with few slots.
@@ -508,6 +508,8 @@ Open questions we investigate with measurements before anything is decided. We a
 
 * Test: modelComparison has
   * Spec: Two or three candidate models from Issue: smarterModel and qwen3-coder:30b as the baseline do the same small set of OpenCode tasks with tool calls on an A40. Record whether each task succeeds, the number of turns, speed and GPU memory.
+  * Spec: The tasks match what students do in the requirements engineering course: Scala programs run with scala-cli, and spec-driven development with reqT-lang (write and change a PRD.md, check it with the reqT parser, trace features to tests).
+  * Comment: Of special interest: inkling2Mini against qwen38Dense, the two smartest candidates that fit.
   * Comment: Can run as soon as there is a GPU job; it does not need keys. Listed here so the result is known before the course pilot.
 
 * Test: parallelSlots relatesTo Issue: contextSize
