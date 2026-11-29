@@ -283,6 +283,12 @@ object Worker {
   private def start(s: Settings): Unit = {
     val node = sys.env.getOrElse("SLURMD_NODENAME", java.net.InetAddress.getLocalHost.getHostName)
     say(s"node $node, Slurm job ${sys.env.getOrElse("SLURM_JOB_ID", "(none)")}")
+    // Check the key before spending GPU time on loading a model the gateway would never get.
+    if s.gateway.isDefined then
+      readKey(s.keyFile) match
+        case Left(msg) => fail(msg)
+        case Right(None) => fail(missingKeyHint(s.keyFile))
+        case Right(Some(_)) => ()
 
     val preflight = for
       gpus <- gpuNames()
