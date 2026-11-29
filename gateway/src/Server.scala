@@ -145,7 +145,14 @@ object Server {
   final class Running private[Server] (jetty: org.eclipse.jetty.server.Server, connector: ServerConnector) {
     /** The port actually listened on (useful when started with port 0). */
     def port: Int = connector.getLocalPort
-    def stop(): Unit = jetty.stop()
+    private val stopHooks = java.util.concurrent.CopyOnWriteArrayList[() => Unit]()
+
+    /** Run `hook` first when the server is stopped, e.g. to close WebSockets with a proper code. */
+    def addStopHook(hook: () => Unit): Unit = stopHooks.add(hook)
+
+    def stop(): Unit =
+      stopHooks.forEach(h => try h() catch case NonFatal(_) => ())
+      jetty.stop()
     /** Wait until the server stops. */
     def join(): Unit = jetty.join()
   }

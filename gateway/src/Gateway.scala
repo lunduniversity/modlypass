@@ -244,7 +244,10 @@ object Gateway {
         System.err.println(s"[gateway] $msg")
         sys.exit(1)
       case Right(s) =>
-        serve(s).join()
+        val running = serve(s)
+        // Ctrl-C: tell the workers the gateway is going away (1001) instead of just vanishing.
+        Runtime.getRuntime.addShutdownHook(Thread(() => running.stop()))
+        running.join()
 
   private def readConfig(explicit: Option[String]): Either[String, Map[String, String]] =
     val path = explicit.map(java.nio.file.Path.of(_)).getOrElse(defaultConfigFile)
@@ -286,6 +289,7 @@ object Gateway {
       (path = WorkerPath, accept = up => if isLoopback(up.remoteAddress) then Right(hub.endpoint()) else Left(403))
     )
     val running = Server.start(s.bind, s.port, routes, webSockets)
+    running.addStopHook(() => hub.shutdown())
     println(s"[gateway] modlypass gateway $Version on http://${s.bind}:${running.port}$Prefix/  backend ${s.backend}")
     if s.bind != "127.0.0.1" then
       println(s"[gateway] NOTE: bound to ${s.bind}: info page and health are reachable from the network; the relay stays loopback-only")

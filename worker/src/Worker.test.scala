@@ -100,4 +100,36 @@ class WorkerTest extends munit.FunSuite {
     assertEquals(p.getProperty("port"), "11501")
     assertEquals(p.getProperty("startedAt"), "2026-11-27T10:00:00Z")
   }
+
+  test("--gateway, --key-file and --attach") {
+    val s = parseArgs(Seq("--gateway", "wss://gw.example.org/modlypass/worker", "--key-file", "/k/worker-key",
+      "--attach", "http://127.0.0.1:11434/")).toOption.get
+    assertEquals(s.gateway, Some("wss://gw.example.org/modlypass/worker"))
+    assertEquals(s.keyFile, os.Path("/k/worker-key"))
+    assertEquals(s.attach, Some("http://127.0.0.1:11434"))
+    assert(parseArgs(Seq("--gateway", "http://gw/x")).isLeft)
+    assert(parseArgs(Seq("--attach", "127.0.0.1:11434")).isLeft)
+    assertEquals(Settings().gateway, None, "without a gateway the worker prints a tunnel command as before")
+  }
+
+  test("settings file: GATEWAY_URL and WORKER_KEY_FILE, overridden by flags") {
+    val conf = Map("GATEWAY_URL" -> "ws://127.0.0.1:8099/modlypass/worker", "WORKER_KEY_FILE" -> "/k/key", "PORT" -> "8099")
+    val base = fromConfig(conf).toOption.get
+    assertEquals(base.gateway, Some("ws://127.0.0.1:8099/modlypass/worker"))
+    assertEquals(base.keyFile, os.Path("/k/key"))
+    val s = parseArgs(Seq("--gateway", "wss://other/modlypass/worker"), base).toOption.get
+    assertEquals(s.gateway, Some("wss://other/modlypass/worker"))
+    assertEquals(fromConfig(Map.empty), Right(Settings()))
+    assert(fromConfig(Map("GATEWAY_URL" -> "nonsense")).left.exists(_.startsWith("GATEWAY_URL")))
+  }
+
+  test("--attach needs a gateway") {
+    assert(checkCombination(Settings(attach = Some("http://127.0.0.1:11434"))).isLeft)
+    assert(checkCombination(Settings(attach = Some("http://127.0.0.1:11434"), gateway = Some("ws://127.0.0.1/x"))).isRight)
+  }
+
+  test("hello carries the model, node and GPU, protocol version and one slot") {
+    val h = helloFor(Settings(model = "m:1"), "node01", "A40")
+    assertEquals((h.protocol, h.model, h.node, h.gpu, h.slots), (Protocol.Version, "m:1", "node01", "A40", 1))
+  }
 }

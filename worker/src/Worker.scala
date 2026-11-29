@@ -1,8 +1,13 @@
 // modlypass worker: starts an Ollama model server on an HPC GPU node and checks that it really runs
 // on the GPU. Run it inside a Slurm job AFTER `module load ollama/...` (module is a shell function,
-// so it cannot be called from here).
+// so it cannot be called from here). With --gateway (or GATEWAY_URL in the settings file) it then
+// connects out to the gateway over WebSocket (PROTOCOL.md, common/src/WorkerLink.scala); without
+// it, it prints the SSH tunnel command as in iterations 0 and 1. With --attach it uses a model
+// server that already runs instead of starting one.
 //
 //   scala run worker -- [--bind 127.0.0.1|0.0.0.0] [--port N] [--model NAME] [--ctx N] ...
+//   scala run worker -- --gateway wss://host/modlypass/worker [--key-file FILE]
+//   scala run worker -- --attach http://127.0.0.1:11434 --gateway ws://127.0.0.1:8099/modlypass/worker
 //
 // Pure core (argument parsing, JSON interpretation, hint text) is separated from the effectful
 // driver (`start`), which spawns processes with os-lib and probes Ollama with the JDK HttpClient.
@@ -33,8 +38,14 @@ object Worker {
     logFile: os.Path = Worker.stateDir / "ollama.log",
     infoFile: os.Path = Worker.stateDir / "worker.properties",
     loginHost: Host = "cosmos.lunarc.lu.se",
-    warmUpTokens: Int = 4000
+    warmUpTokens: Int = 4000,
+    gateway: Option[String] = None,
+    keyFile: os.Path = os.home / ".config" / "modlypass" / "worker-key",
+    attach: Option[String] = None
   )
+
+  /** One settings file shared by all modlypass parts (KEY=value lines). */
+  def configFile: os.Path = os.home / ".config" / "modlypass" / "settings.conf"
 
   val usage: String =
     """usage: scala run worker -- [options]
@@ -47,7 +58,12 @@ object Worker {
       |  --log FILE         Ollama server log (default ~/.local/state/modlypass/ollama.log)
       |  --info FILE        where node and port are written (default ~/.local/state/modlypass/worker.properties)
       |  --login-host HOST  HPC login node, used in the printed tunnel command (default cosmos.lunarc.lu.se)
-      |  --warm-up-tokens N size of the warm-up chat request sent before ready (default 4000, 0 = none)""".stripMargin
+      |  --warm-up-tokens N size of the warm-up chat request sent before ready (default 4000, 0 = none)
+      |  --gateway URL      connect out to the gateway, e.g. wss://host/modlypass/worker (settings: GATEWAY_URL);
+      |                     without it the worker prints an SSH tunnel command instead
+      |  --key-file FILE    worker key, readable by you only (default ~/.config/modlypass/worker-key; settings: WORKER_KEY_FILE)
+      |  --attach URL       use a model server that already runs, e.g. http://127.0.0.1:11434,
+      |                     instead of starting Ollama on a GPU (needs --gateway)""".stripMargin
 
   // ---------- pure core ----------
 
@@ -81,7 +97,37 @@ object Worker {
         value.toIntOption.filter(n => n >= 0 && n <= s.contextLength / 2)
           .toRight(s"--warm-up-tokens must be a number in 0..${s.contextLength / 2}, got $value")
           .map(n => s.copy(warmUpTokens = n))
+      case "--gateway" => LinkRules.checkGatewayUrl(value).map(u => s.copy(gateway = Some(u)))
+      case "--key-file" => Right(s.copy(keyFile = os.Path(value, os.pwd)))
+      case "--attach" => checkAttachUrl(value).map(u => s.copy(attach = Some(u)))
       case other => Left(s"unknown option $other\n$usage")
+
+  /** An already running model server: http(s), no trailing slash. */
+  def checkAttachUrl(url: String): Either[String, String] =
+    val u = url.trim.stripSuffix("/")
+    if u.matches("""https?://[^/\s]+""") then Right(u)
+    else Left(s"--attach must look like http://127.0.0.1:11434, got '$url'")
+
+  /** Settings from the shared settings file; command-line flags are applied after these. */
+  def fromConfig(conf: Map[String, String], base: Settings = Settings()): Either[String, Settings] =
+    for
+      withGateway <- conf.get("GATEWAY_URL").map(_.trim).filter(_.nonEmpty) match
+        case Some(u) => LinkRules.checkGatewayUrl(u).map(g => base.copy(gateway = Some(g))).left.map(m => s"GATEWAY_URL: $m")
+        case None => Right(base)
+      withKey = conf.get("WORKER_KEY_FILE").map(_.trim).filter(_.startsWith("/"))
+        .fold(withGateway)(f => withGateway.copy(keyFile = os.Path(f)))
+    yield withKey
+
+  /** Arguments that only make sense together. */
+  def checkCombination(s: Settings): Either[String, Settings] =
+    if s.attach.isDefined && s.gateway.isEmpty then Left("--attach needs --gateway (or GATEWAY_URL)")
+    else Right(s)
+
+  /** The hello this worker sends (PROTOCOL.md). One slot: Ollama runs one request at a time
+    * unless OLLAMA_NUM_PARALLEL says otherwise (PRD: ollamaTuning, iteration 3).
+    */
+  def helloFor(s: Settings, node: Host, gpu: String): Protocol.ToGateway.Hello =
+    Protocol.ToGateway.Hello(Protocol.Version, s.model, node, gpu, 1).asInstanceOf[Protocol.ToGateway.Hello]
 
   /** Environment for `ollama serve`. OLLAMA_HOST decides both bind address and port. */
   def ollamaEnv(s: Settings): Map[String, String] = Map(
@@ -164,9 +210,63 @@ object Worker {
   // ---------- effectful driver ----------
 
   def run(args: Seq[String]): Unit =
-    parseArgs(args) match
+    val settings = for
+      conf <- readConfig()
+      base <- fromConfig(conf)
+      s <- parseArgs(args, base)
+      ok <- checkCombination(s)
+    yield ok
+    settings match
       case Left(msg) => fail(msg)
+      case Right(s) if s.attach.isDefined => attach(s)
       case Right(s) => start(s)
+
+  private def readConfig(): Either[String, Map[String, String]] =
+    if !os.exists(configFile) then Right(Map.empty)
+    else
+      try
+        val p = java.util.Properties()
+        scala.util.Using.resource(java.nio.file.Files.newBufferedReader(configFile.toNIO))(p.load)
+        import scala.jdk.CollectionConverters.*
+        Right(p.asScala.toMap.map((k, v) => k.trim -> v.trim.stripPrefix("\"").stripSuffix("\"")))
+      catch case e: java.io.IOException => Left(s"cannot read $configFile: ${e.getMessage}")
+
+  /** The worker key, if the file exists. Refuses a file that others can read, as ssh does. */
+  private def readKey(file: os.Path): Either[String, Option[String]] =
+    if !os.exists(file) then Right(None)
+    else
+      val perms = java.nio.file.attribute.PosixFilePermissions.toString(java.nio.file.Files.getPosixFilePermissions(file.toNIO))
+      if !Keys.ownerOnly(perms) then Left(s"$file can be read by others; run: chmod 600 $file")
+      else
+        val key = os.read(file).trim
+        if Keys.kindOf(key).contains(Keys.Kind.Worker) then Right(Some(key))
+        else Left(s"$file does not hold a worker key (it should start with ${Keys.Kind.Worker.prefix})")
+
+  /** Connect out to the gateway and relay to `backend`. Returns the running link. */
+  private def connectOut(s: Settings, gatewayUrl: String, backend: String, node: Host, gpu: String): WorkerLink.Running =
+    val key = readKey(s.keyFile) match
+      case Left(msg) => fail(msg)
+      case Right(k) => k
+    if key.isEmpty then say(s"no worker key in ${s.keyFile}; the gateway may refuse the connection")
+    if LinkRules.unencryptedToOtherHost(gatewayUrl) then
+      say("WARNING: plain ws:// to another host: the worker key and prompts travel unencrypted (allowed only until HTTPS works)")
+    say(s"connecting out to the gateway at $gatewayUrl")
+    val link = WorkerLink.start(
+      WorkerLink.Config(URI.create(gatewayUrl), key, backend, helloFor(s, node, gpu)),
+      line => say(line))
+    // Ctrl-C or the end of the Slurm job: close normally (1000) so the gateway knows at once.
+    Runtime.getRuntime.addShutdownHook(Thread(() => link.stop()))
+    link
+
+  /** Use a model server that already runs (no GPU check, no Ollama start), e.g. for local tests. */
+  private def attach(s: Settings): Unit =
+    val node = java.net.InetAddress.getLocalHost.getHostName
+    val backend = s.attach.get
+    Http.get(s"$backend/v1/models", Duration.ofSeconds(10)) match
+      case Left(msg) => fail(s"the model server at $backend does not answer: $msg")
+      case Right(_) =>
+        say(s"attached to the model server at $backend")
+        connectOut(s, s.gateway.get, backend, node, "attached").join()
 
   private def say(msg: String): Unit = println(s"[worker] $msg")
 
@@ -184,8 +284,10 @@ object Worker {
       version <- ollamaVersion()
       _ = say(s"ollama: $version")
       _ <- portFree(s.bind, s.port)
-    yield ()
-    preflight.left.foreach(fail)
+    yield gpus
+    val gpu = preflight match
+      case Left(msg) => fail(msg)
+      case Right(gpus) => gpus.headOption.map(_.takeWhile(_ != ',').trim).getOrElse("unknown")
 
     os.makeDir.all(s.logFile / os.up)
     say(s"starting ollama serve on ${s.bind}:${s.port}, log: ${s.logFile}")
@@ -216,11 +318,13 @@ object Worker {
         val user = System.getProperty("user.name")
         say(s"ready: OpenAI-compatible API at $base/v1 on $node")
         say(s"info written to ${s.infoFile}")
-        say(s"on the gateway host, run:  ${tunnelCommand(user, node, s)}")
         if s.bind == "0.0.0.0" then say("NOTE: bound to 0.0.0.0, so other cluster users can reach this server while it runs")
+        val link = s.gateway.map(g => connectOut(s, g, base, node, gpu))
+        if link.isEmpty then say(s"on the gateway host, run:  ${tunnelCommand(user, node, s)}")
         say("Ctrl-C stops the worker and Ollama")
         proc.waitFor()
         say(s"ollama exited with code ${proc.exitCode()}")
+        link.foreach(_.stop())
   }
 
   private def gpuNames(): Either[String, List[String]] =

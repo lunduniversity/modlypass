@@ -39,6 +39,11 @@ final class WorkerHub(limits: WorkerHub.Limits = WorkerHub.Limits(), log: String
     w.busy += 1
     w
 
+  /** The gateway is stopping: close every worker connection with 1001 (PROTOCOL.md, sequence 5). */
+  def shutdown(): Unit =
+    val all = locked(workers.values.toList)
+    all.foreach(w => w.ws.close(1001, "gateway restarting"))
+
   // ---------- the relay's side ----------
 
   /** A slot on a worker, waiting in line if all are busy. The caller must `release` it. */

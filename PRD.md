@@ -513,7 +513,7 @@ Open questions we investigate with measurements before anything is decided. We a
   * Comment: Planned mapping: its own host name to the gateway's port with the path unchanged, so public and tunnel URLs differ only in the host. The gateway listens on all interfaces with BIND 0.0.0.0 (the relay stays loopback-only), and redirects / to the info page. Requested 2026-11-28.
 
 * Feature: jobScript has
-  * Spec: A thin script that submits the worker as a batch job with sbatch, using the same settings file as the interactive start (account, partition, time, one GPU, 8 cores), plus the gateway URL and the worker key file. Output goes to a log file per job. Slurm signals the job two minutes before its time limit; the worker then closes its connection with close code 1001 and the gateway stops sending it requests. The interactive start stays for debugging.
+  * Spec: A thin script that submits the worker as a batch job with sbatch, using the same settings file as the interactive start (account, partition, time, one GPU, 8 cores), plus the gateway URL and the worker key file. Output goes to a log file per job. Slurm signals the job two minutes before its time limit; the worker then closes its connection with close code 1000 (normal close at the end of a job, PROTOCOL.md) and the gateway stops sending it requests. The interactive start stays for debugging.
   * Comment: At LUNARC on the A40 nodes (gpua40), possibly on an A40 reserved for the course; the A100 nodes are busy with production jobs. Choosing the partition from the current queue can be done in Scala in the worker rather than in bash.
   * Comment: Iteration 2: started by hand, default time 8 hours. Scheduled service hours, finishing replies before closing, and handing over to the next job without a gap belong to the course pilot. At 8 cores for 14 hours a day the service needs about 3,400 core-hours a month if jobs are charged per requested core; waiting in the queue is the bigger risk.
 
@@ -540,9 +540,11 @@ Open questions we investigate with measurements before anything is decided. We a
 
 * Test: gatewayWithFakeWorker has
   * Spec: An automatic test that starts the gateway through the server facade and a fake worker in the same program. The fake worker connects over WebSocket and answers with a few fixed chunks. Checks: a streamed request goes through; a request is cancelled when its client goes away; a request waits when all slots are busy, and gets 503 when the queue is full; a wrong key gets 401. Runs with the build script, without a GPU or model server.
+  * Comment: Passes (2026-11-29) except the key check, which comes with workerKeys: GatewayWorkerTest (a fake worker speaking the protocol by hand) and WorkerLinkTest (the real worker link against the real gateway and a fake model server: streaming, an error status passed on, model server down gives 502, cancel stops the model server's reply, reconnect after a gateway restart, pings answered, normal stop).
 
 * Test: localOllamaWorker has
   * Spec: By hand on the teacher's machine: the real worker connects to a local gateway and relays to a local Ollama with a small model; OpenCode works through it as in iteration 1.
+  * Comment: Passed 2026-11-29 with curl (OpenCode still to try): the worker in attach mode (--attach, using an Ollama that already runs) against a local gateway; a streamed reply with token counts; a long answer cut off by the client stopped in Ollama (the next request had its first token after 0.9 s); the worker retried until the gateway was up, and got 1001 and reconnected when the gateway stopped.
 
 * Test: gatewayWithFakeWorker verifies Feature: workerRouting
 * Test: gatewayWithFakeWorker verifies Feature: requestCancel

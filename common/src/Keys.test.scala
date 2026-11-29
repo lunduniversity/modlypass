@@ -58,6 +58,15 @@ class KeysTest extends munit.FunSuite {
     assert(!sameHash(h1, "a" * 63))
   }
 
+  test("ownerOnly: only the owner may read or write") {
+    assert(ownerOnly("rw-------"))
+    assert(ownerOnly("r--------"))
+    assert(!ownerOnly("rw-r--r--"))
+    assert(!ownerOnly("rw----r--"))
+    assert(!ownerOnly("rwx------"))
+    assert(!ownerOnly("rw-"))
+  }
+
   test("find matches only keys of the asked kind") {
     val es = List(w, a)
     assertEquals(find(es, Kind.Worker, h1), Some(w))

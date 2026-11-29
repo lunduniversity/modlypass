@@ -65,6 +65,12 @@ object Keys {
     val (gone, kept) = entries.partition(e => e.kind == kind && e.name == name)
     if gone.isEmpty then Left(s"no ${kind.label} key named '$name'") else Right(kept)
 
+  /** A key file may be read and written by its owner only, as with ssh keys. `perms` is the
+    * nine-character form such as "rw-------".
+    */
+  def ownerOnly(perms: String): Boolean =
+    perms.length == 9 && perms.drop(2).forall(_ == '-') && perms.take(2).forall(c => c == 'r' || c == 'w' || c == '-')
+
   /** Equal hashes, comparing every character, so the time taken does not tell how much matched. */
   def sameHash(a: HashHex, b: HashHex): Boolean =
     a.length == b.length && a.indices.foldLeft(0)((acc, i) => acc | (a(i) ^ b(i))) == 0
