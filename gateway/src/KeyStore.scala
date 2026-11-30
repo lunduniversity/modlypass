@@ -88,9 +88,11 @@ object KeyStore {
   val adminUsage: String =
     """usage: scala run gateway -- worker-key new NAME | worker-key list | worker-key revoke NAME [--keys FILE]
       |       api-key new NAME | api-key list | api-key revoke NAME [--keys FILE]   (one per student)
+      |       admin-key new NAME | admin-key list | admin-key revoke NAME [--keys FILE]   (the admin page login)
       |       default FILE ~/.config/modlypass/keys""".stripMargin
 
-  private val kindWords: Map[String, Kind] = Map("worker-key" -> Kind.Worker, "api-key" -> Kind.Api)
+  private val kindWords: Map[String, Kind] =
+    Map("worker-key" -> Kind.Worker, "api-key" -> Kind.Api, "admin-key" -> Kind.Admin)
 
   /** Pure: None if the arguments are not an admin command (so the gateway starts as a server). */
   def parseAdmin(args: Seq[String]): Option[Either[String, (admin: Admin, file: Path)]] =

@@ -39,9 +39,10 @@ object Server {
     def clientGone: Boolean = gone
 
     /** A whole reply. For HEAD only the headers are sent. Returns the number of body bytes sent. */
-    def respond(status: Int, contentType: String, body: String): Long =
+    def respond(status: Int, contentType: String, body: String, headers: Seq[(String, String)] = Nil): Long =
       val bytes = body.getBytes(java.nio.charset.StandardCharsets.UTF_8)
       response.setStatus(status)
+      headers.foreach((k, v) => response.getHeaders.add(k, v))
       response.getHeaders.put("Content-Type", contentType)
       response.getHeaders.put("Content-Length", bytes.length.toString)
       if method == "HEAD" then 0L
@@ -51,8 +52,9 @@ object Server {
         out.close()
         bytes.length.toLong
 
-    def redirect(status: Int, location: String): Unit =
+    def redirect(status: Int, location: String, headers: Seq[(String, String)] = Nil): Unit =
       response.setStatus(status)
+      headers.foreach((k, v) => response.getHeaders.add(k, v))
       response.getHeaders.put("Location", location)
 
     /** Start a reply of unknown length. The status and headers are sent at once, so the client

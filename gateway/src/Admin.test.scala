@@ -1,0 +1,153 @@
+import java.net.URI
+import java.net.http.{HttpClient, HttpRequest, HttpResponse, WebSocket}
+import java.nio.file.Files
+import scala.concurrent.duration.*
+import Protocol.ToGateway
+
+/** PRD Feature adminPage: the login rules, the HTML, and the whole flow against a running gateway. */
+class AdminTest extends munit.FunSuite {
+  import AdminAuth.*
+
+  test("cookies: the right one from a Cookie header, nothing for empty values") {
+    assertEquals(cookie(Some("a=1; modlypass_admin=tok; b=2"), CookieName), Some("tok"))
+    assertEquals(cookie(Some("modlypass_admin="), CookieName), None)
+    assertEquals(cookie(Some("xmodlypass_admin=tok"), CookieName), None)
+    assertEquals(cookie(None, CookieName), None)
+  }
+
+  test("the session cookie is HttpOnly, Secure, SameSite=Strict, scoped to the admin path") {
+    val c = sessionCookie("tok")
+    for part <- List("HttpOnly", "Secure", "SameSite=Strict", s"Path=$CookiePath", s"Max-Age=$SessionSeconds") do
+      assert(c.contains(part), c)
+    assert(clearedCookie.contains("Max-Age=0"))
+  }
+
+  test("failed attempts: at most 5 per address in 15 minutes") {
+    val now = 10000L
+    assert(mayTry(Nil, now))
+    assert(mayTry(List.fill(4)(now - 10), now))
+    assert(!mayTry(List.fill(5)(now - 10), now))
+    assert(mayTry(List.fill(5)(now - FailureWindowSeconds - 1), now), "old failures no longer count")
+    assert(sessionValid(expires = now + 1, now) && !sessionValid(expires = now, now))
+  }
+
+  test("HTML escaping and form decoding") {
+    assertEquals(AdminPage.escape("""<b a="x">&'"""), "&lt;b a=&quot;x&quot;&gt;&amp;&#39;")
+    assertEquals(AdminPage.parseForm("username=bj%C3%B6rn&password=mpa_a%2Bb%3D&x"),
+      Map("username" -> "björn", "password" -> "mpa_a+b=", "x" -> ""))
+  }
+
+  test("the login form is an ordinary user name and password form that browsers can save") {
+    val p = AdminPage.loginPage()
+    assert(p.contains("""autocomplete="username""""))
+    assert(p.contains("""type="password" autocomplete="current-password""""))
+    assert(p.contains("""method="post" action="/modlypass/admin/login""""))
+    assert(!p.contains("<script"))
+  }
+
+  // ---------- the whole flow ----------
+
+  val http: HttpClient = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build()
+
+  def get(port: Int, path: String, cookie: Option[String] = None, headers: Seq[(String, String)] = Nil): HttpResponse[String] =
+    val b = HttpRequest.newBuilder(URI.create(s"http://127.0.0.1:$port$path"))
+    cookie.foreach(c => b.header("Cookie", c))
+    headers.foreach((k, v) => b.header(k, v))
+    http.send(b.GET().build(), HttpResponse.BodyHandlers.ofString())
+
+  def postForm(port: Int, path: String, form: String, cookie: Option[String] = None): HttpResponse[String] =
+    val b = HttpRequest.newBuilder(URI.create(s"http://127.0.0.1:$port$path"))
+      .header("Content-Type", "application/x-www-form-urlencoded")
+    cookie.foreach(c => b.header("Cookie", c))
+    http.send(b.POST(HttpRequest.BodyPublishers.ofString(form)).build(), HttpResponse.BodyHandlers.ofString())
+
+  def enc(s: String): String = java.net.URLEncoder.encode(s, java.nio.charset.StandardCharsets.UTF_8)
+
+  /** The session cookie a login reply sets, as a Cookie header value. */
+  def sessionFrom(res: HttpResponse[String]): Option[String] =
+    val c = res.headers().firstValue("Set-Cookie").orElse("").takeWhile(_ != ';')
+    if c.length > CookieName.length + 1 then Some(c) else None
+
+  /** A gateway with an admin key "bjorn" and a worker key; `f` gets the port, the log file, the
+    * key store and both keys. */
+  def withGateway[A](f: (Int, java.nio.file.Path, java.nio.file.Path, String, String) => A): A =
+    val dir = Files.createTempDirectory("modlypass-gw")
+    val keys = dir.resolve("keys")
+    val adminKey = KeyStore.create(keys, Keys.Kind.Admin, "bjorn").toOption.get
+    val workerKey = KeyStore.create(keys, Keys.Kind.Worker, "cosmos").toOption.get
+    val logFile = dir.resolve("gateway.log")
+    val gw = Gateway.serve(Gateway.Settings("127.0.0.1", 0, URI.create("http://127.0.0.1:1"), logFile, keysFile = keys))
+    try f(gw.port, logFile, keys, adminKey, workerKey) finally gw.stop()
+
+  test("login, the page with a worker's status, logout; no key ever shown or logged") {
+    withGateway { (port, logFile, _, adminKey, workerKey) =>
+      assertEquals(get(port, "/modlypass/admin").statusCode(), 200) // the login form
+      assert(get(port, "/modlypass/admin").body().contains("current-password"))
+
+      // a protocol 2 worker with a status, and a node name that tries to inject HTML
+      val ws = http.newWebSocketBuilder().header("Authorization", s"Bearer $workerKey")
+        .buildAsync(URI.create(s"ws://127.0.0.1:$port/modlypass/worker"), new WebSocket.Listener {}).join()
+      ws.sendText(Protocol.encode(ToGateway.Hello(2, "m:1", "<script>x</script>", "NVIDIA A40", 1)), true).join()
+      ws.sendText(Protocol.encode(new ToGateway.Status(gpuUtilPercent = 42, gpuMemUsedMiB = 24680, gpuMemTotalMiB = 46068,
+        model = "m:1", jobId = "4711", queue = List(Protocol.QueuedJob("4712", "PENDING", "gpua100i", "")))), true).join()
+
+      val wrong = postForm(port, "/modlypass/admin/login", s"username=bjorn&password=${enc("mpa_wrong")}")
+      assertEquals(wrong.statusCode(), 401)
+      assertEquals(sessionFrom(wrong), None)
+      val wrongName = postForm(port, "/modlypass/admin/login", s"username=other&password=${enc(adminKey)}")
+      assertEquals(wrongName.statusCode(), 401, "the key must belong to the given user name")
+
+      val ok = postForm(port, "/modlypass/admin/login", s"username=bjorn&password=${enc(adminKey)}")
+      assertEquals(ok.statusCode(), 303)
+      val session = sessionFrom(ok)
+      assert(session.isDefined, ok.headers())
+      assert(ok.headers().firstValue("Set-Cookie").orElse("").contains("HttpOnly"))
+
+      Thread.sleep(300) // let the status arrive
+      val page = get(port, "/modlypass/admin", session)
+      assertEquals(page.statusCode(), 200)
+      val body = page.body()
+      assert(body.contains("42 %") && body.contains("24.1 of 45.0 GiB") && body.contains("4711") && body.contains("4712"), body)
+      assert(body.contains("&lt;script&gt;") && !body.contains("<script>"), "values are escaped")
+      assert(!body.contains(adminKey) && !body.contains(workerKey), "keys are never shown")
+      assert(page.headers().firstValue("Content-Security-Policy").orElse("").contains("default-src 'none'"))
+      assertEquals(page.headers().firstValue("Cache-Control").orElse(""), "no-store")
+
+      val log = Files.readString(logFile)
+      assert(log.contains("ADMIN login user=bjorn") && log.contains("ADMIN login failed"), log)
+      assert(!log.contains(adminKey) && !log.contains("mpa_wrong"), "no key, right or wrong, reaches the log")
+
+      val out = postForm(port, "/modlypass/admin/logout", "", session)
+      assertEquals(out.statusCode(), 303)
+      assert(out.headers().firstValue("Set-Cookie").orElse("").contains("Max-Age=0"))
+      assert(get(port, "/modlypass/admin", session).body().contains("current-password"), "logged out")
+      ws.abort()
+    }
+  }
+
+  test("revoking the admin key ends its sessions") {
+    withGateway { (port, _, keys, adminKey, _) =>
+      val session = sessionFrom(postForm(port, "/modlypass/admin/login", s"username=bjorn&password=${enc(adminKey)}"))
+      assert(get(port, "/modlypass/admin", session).body().contains("Logged in as bjorn"))
+      assertEquals(KeyStore.revoke(keys, Keys.Kind.Admin, "bjorn"), Right(()))
+      assert(get(port, "/modlypass/admin", session).body().contains("current-password"), "back to the login form")
+    }
+  }
+
+  test("after 5 failed attempts the address must wait, even with the right key") {
+    withGateway { (port, _, _, adminKey, _) =>
+      for _ <- 1 to 5 do assertEquals(postForm(port, "/modlypass/admin/login", "username=bjorn&password=mpa_x").statusCode(), 401)
+      assertEquals(postForm(port, "/modlypass/admin/login", s"username=bjorn&password=${enc(adminKey)}").statusCode(), 429)
+    }
+  }
+
+  test("through the reverse proxy the admin page needs HTTPS") {
+    val dir = Files.createTempDirectory("modlypass-gw")
+    val gw = Gateway.serve(Gateway.Settings("127.0.0.1", 0, URI.create("http://127.0.0.1:1"), dir.resolve("gateway.log"),
+      keysFile = dir.resolve("keys"), trustedProxy = Some("127.0.0.1")))
+    try
+      assertEquals(get(gw.port, "/modlypass/admin").statusCode(), 403)
+      assertEquals(get(gw.port, "/modlypass/admin", headers = Seq("X-Forwarded-Proto" -> "https")).statusCode(), 200)
+    finally gw.stop()
+  }
+}

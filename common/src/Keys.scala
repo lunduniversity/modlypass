@@ -11,6 +11,7 @@ object Keys {
   enum Kind(val prefix: String, val label: String) {
     case Worker extends Kind("mpw_", "worker")
     case Api extends Kind("mpk_", "api")
+    case Admin extends Kind("mpa_", "admin")
   }
 
   type Name = String

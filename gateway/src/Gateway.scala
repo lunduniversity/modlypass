@@ -311,12 +311,19 @@ object Gateway {
   def serveWithHub(s: Settings, limits: WorkerHub.Limits = WorkerHub.Limits()): (running: Server.Running, hub: WorkerHub) =
     java.nio.file.Files.createDirectories(s.logFile.getParent)
     val hub = WorkerHub(limits, line => println(s"[gateway] $line"))
+    val admin = Admin(s, hub, Instant.now(), line =>
+      println(s"[gateway] $line")
+      if line.contains(" ADMIN ") then appendLog(s.logFile, line))
     // The longest matching prefix wins: / catches what /modlypass does not, and so on.
     val routes: List[Server.Route] = List(
       (prefix = "/", handler = ex => handle(ex, s)(root(ex))),
       (prefix = Prefix, handler = ex => handle(ex, s)(infoPage(ex))),
       (prefix = s"$Prefix/health", handler = ex => handle(ex, s)(health(ex, s, hub))),
-      (prefix = RelayPrefix, handler = ex => handle(ex, s)(relay(ex, s, hub, limits)))
+      (prefix = RelayPrefix, handler = ex => handle(ex, s)(relay(ex, s, hub, limits))),
+      (prefix = AdminAuth.CookiePath, handler = ex => handle(ex, s) {
+        val r = admin.handle(ex)
+        Outcome(status = r.status, bytes = r.bytes, firstByteMs = 0L, user = r.user)
+      })
     )
     val webSockets: List[Server.WebSocketRoute] = List((path = WorkerPath, accept = up => acceptWorker(up, s, hub)))
     val running = Server.start(s.bind, s.port, routes, webSockets)

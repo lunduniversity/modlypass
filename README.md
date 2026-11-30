@@ -248,6 +248,15 @@ its address, the proxy sending `X-Forwarded-For` and `X-Forwarded-Proto`), a use
 OpenCode `options.apiKey`, in Pi the provider's `apiKey`). The metadata log names the key
 (`user=<name>`), never the key itself.
 
+**Admin page:** `https://<public-host>/modlypass/admin` (or `http://localhost:8099/modlypass/admin`
+through the tunnel) shows the connected workers with their latest status (GPU use and memory,
+model, Slurm job and its end, requests served), your Slurm jobs including waiting ones, and the
+latest lines of the metadata log. Read-only; it reloads every 30 s and works on a phone. Create a
+login with `scala run gateway -- admin-key new <name>`: the user name is `<name>`, the password
+the key, and the browser can save both. Sessions last 12 hours; revoking the key ends them; 5
+failed attempts per address lock it out for 15 minutes. Worker status needs workers with
+protocol version 2 (this version or later).
+
 Without a reverse proxy, coding agents on the teacher's machine reach the gateway through an SSH
 tunnel: `client/tunnel.sh <gateway-host>` (or `GATEWAY_SSH=<ssh-host>` in the settings file),
 then use `http://localhost:8099/modlypass/v1` as the OpenAI base URL; no key is needed there.
