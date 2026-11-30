@@ -320,6 +320,8 @@ Open questions we investigate with measurements before anything is decided. We a
   * Feature: fairQueue
   * Feature: perKeyUsage
   * Feature: ollamaTuning
+  * Feature: workerStatus
+  * Feature: adminPage
   * Test: twoClientsConcurrently
   * Test: parallelSlots
   * Test: modelComparison
@@ -335,6 +337,7 @@ Open questions we investigate with measurements before anything is decided. We a
   * Feature: gettingStartedPage
   * Feature: agentSkills
   * Feature: vllmTrial
+  * Feature: adminActions
 
 * Release: later has
   * Gist: Ideas kept for after the pilot, not scheduled.
@@ -595,6 +598,27 @@ Open questions we investigate with measurements before anything is decided. We a
 * Feature: perKeyUsage has
   * Spec: The metadata log records the key's owner, and usage can be summed per user.
 
+* Feature: workerStatus has
+  * Spec: Each worker sends a status message over its gateway connection about every 30 seconds: GPU use and memory, the loaded model and context length, the Slurm job's id and end time, the project user's own jobs in the queue (running and waiting, with expected start), requests served and uptime. The gateway keeps the latest status per worker. Never prompt or reply content, never other users' jobs.
+  * Why: The teacher sees the state without a terminal on the HPC centre, which needs a login with two-factor authentication.
+  * Comment: A new message type in PROTOCOL.md, additive (Design: protocolEvolution): a gateway that does not know it ignores it. Pushed by the worker rather than asked for by the gateway, so no new request path is needed and the values are always fresh.
+
+* Feature: adminPage has
+  * Spec: A read-only page on the gateway for the teacher, usable on a phone: connected workers with node, GPU, model, busy slots, job end time and latest status; the queue length; waiting jobs on the HPC centre; the latest requests from the metadata log (time, model, tokens, time to first token, never content); errors and refused workers.
+  * Spec: Login with an admin key (kind admin, prefix mpa_, in the keyStore, only its hash stored). A form login so that the browser can save the key like a password; after login a session cookie (HttpOnly, Secure, SameSite=Strict) that expires; a limit on failed attempts per address; logout. The page never shows keys.
+  * Why: The page becomes public through the reverse proxy, so it needs its own login, and the teacher must be able to check the service from anywhere during the course.
+  * Comment: Boundary: the gateway cannot start or cancel jobs on the HPC centre; that needs a login with two-factor authentication, and the gateway must not hold such credentials. An empty worker list means: start a job.
+
+* Feature: adminActions has
+  * Spec: Actions from the admin page: take a worker out of rotation (it finishes its replies, then gets no new requests), revoke a key, empty the queue. Each action needs a fresh form token against forged requests and is logged.
+  * Comment: After adminPage has proven itself in read-only form.
+
+* Feature: workerStatus helps Goal: lowOperatingEffort
+* Feature: adminPage helps Goal: lowOperatingEffort
+* Feature: adminPage requires
+  * Feature: keyStore
+  * Feature: workerStatus
+* Feature: adminActions requires Feature: adminPage
 * Feature: perKeyConcurrency requires Feature: apiKeys
 * Feature: fairQueue requires Feature: perKeyConcurrency
 * Feature: perKeyUsage requires Feature: apiKeys
