@@ -134,6 +134,21 @@ class WorkerTest extends munit.FunSuite {
     assert(checkCombination(Settings(attach = Some("http://127.0.0.1:11434"), gateway = Some("ws://127.0.0.1/x"))).isRight)
   }
 
+  test("Slurm end times: local time, or nothing for UNLIMITED and N/A") {
+    val zone = java.time.ZoneId.of("Europe/Stockholm")
+    assertEquals(parseSlurmTime("2026-11-30T19:32:10\n", zone), Some(java.time.Instant.parse("2026-11-30T18:32:10Z")))
+    assertEquals(parseSlurmTime("UNLIMITED", zone), None)
+    assertEquals(parseSlurmTime("N/A", zone), None)
+    assertEquals(parseSlurmTime("", zone), None)
+  }
+
+  test("the worker stops the margin before the job ends, at once if that is past") {
+    val end = java.time.Instant.parse("2026-11-30T18:32:10Z")
+    val margin = java.time.Duration.ofSeconds(120)
+    assertEquals(stopDelay(end, end.minusSeconds(360), margin), java.time.Duration.ofSeconds(240))
+    assertEquals(stopDelay(end, end.minusSeconds(60), margin), java.time.Duration.ZERO)
+  }
+
   test("hello carries the model, node and GPU, protocol version and one slot") {
     val h = helloFor(Settings(model = "m:1"), "node01", "A40")
     assertEquals((h.protocol, h.model, h.node, h.gpu, h.slots), (Protocol.Version, "m:1", "node01", "A40", 1))

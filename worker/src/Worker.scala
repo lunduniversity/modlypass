@@ -274,6 +274,46 @@ object Worker {
         say(s"attached to the model server at $backend")
         connectOut(s, s.gateway.get, backend, node, "attached").join()
 
+  /** The end time Slurm prints with `squeue -o %e` (local time, no zone), or None for UNLIMITED,
+   *  N/A or anything else that is not a time. */
+  def parseSlurmTime(text: String, zone: java.time.ZoneId): Option[java.time.Instant] =
+    try Some(java.time.LocalDateTime.parse(text.trim).atZone(zone).toInstant)
+    catch case _: java.time.format.DateTimeParseException => None
+
+  /** How long to wait so the worker stops `margin` before the job ends (zero if that is past). */
+  def stopDelay(end: java.time.Instant, now: java.time.Instant, margin: Duration): Duration =
+    val d = Duration.between(now, end.minus(margin))
+    if d.isNegative then Duration.ZERO else d
+
+  /** Stop margin before the job's time limit, the same as --signal=TERM@120 in submit.sh. */
+  val StopMargin: Duration = Duration.ofSeconds(120)
+
+  /** The end time of the Slurm job this runs in, if any (asks squeue; None outside Slurm). */
+  private def jobEnd(): Option[java.time.Instant] =
+    sys.env.get("SLURM_JOB_ID").flatMap { id =>
+      try
+        val r = os.proc("squeue", "-h", "-j", id, "-o", "%e").call(check = false, timeout = 10000)
+        if r.exitCode == 0 then parseSlurmTime(r.out.text(), java.time.ZoneId.systemDefault()) else None
+      catch case scala.util.control.NonFatal(_) => None
+    }
+
+  /** Safety net besides Slurm's TERM signal: close the gateway connection normally (1000) and stop
+   *  Ollama `StopMargin` before the job's time limit, so the gateway stops sending requests in time
+   *  even if the signal does not reach this JVM. */
+  private def stopBeforeJobEnd(link: Option[WorkerLink.Running], proc: os.SubProcess): Unit =
+    jobEnd().foreach { end =>
+      val delay = stopDelay(end, java.time.Instant.now(), StopMargin)
+      say(s"the Slurm job ends at $end; the worker stops ${StopMargin.toSeconds} s before that")
+      Thread.ofVirtual().start { () =>
+        try
+          Thread.sleep(delay.toMillis)
+          say("the Slurm job ends soon: closing the gateway connection and stopping Ollama")
+          link.foreach(_.stop())
+          proc.destroy()
+        catch case _: InterruptedException => ()
+      }
+    }
+
   private def say(msg: String): Unit = println(s"[worker] $msg")
 
   private def fail(msg: String): Nothing =
@@ -333,7 +373,9 @@ object Worker {
         if s.bind == "0.0.0.0" then say("NOTE: bound to 0.0.0.0, so other cluster users can reach this server while it runs")
         val link = s.gateway.map(g => connectOut(s, g, base, node, gpu))
         if link.isEmpty then say(s"on the gateway host, run:  ${tunnelCommand(user, node, s)}")
-        say("Ctrl-C stops the worker and Ollama")
+        // Only in a terminal; in a batch job Slurm's time limit ends the worker.
+        if Option(System.console()).exists(_.isTerminal) then say("Ctrl-C stops the worker and Ollama")
+        stopBeforeJobEnd(link, proc)
         proc.waitFor()
         say(s"ollama exited with code ${proc.exitCode()}")
         link.foreach(_.stop())
