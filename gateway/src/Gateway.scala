@@ -23,7 +23,7 @@ import Server.Exchange
 object Gateway {
 
   /** Development versions are 0.0.x until 0.1.0-alpha; see the Roadmap in PRD.md. */
-  val Version = "0.0.2"
+  val Version = "0.0.3"
   val Prefix = "/modlypass"
   val RelayPrefix = s"$Prefix/v1/"
   val WorkerPath = s"$Prefix/worker"
@@ -318,7 +318,8 @@ object Gateway {
     println(s"[gateway] OpenAI base URL: http://localhost:${running.port}${RelayPrefix.stripSuffix("/")}")
     println(s"[gateway] metadata log: ${s.logFile}")
     val nets = if s.workerNets.isEmpty then "loopback only" else s"loopback and ${s.workerNets.size} network(s) from WORKER_NETS"
-    println(s"[gateway] workers: $nets; key store ${s.keysFile}${if s.plainWorkers then "; PLAIN_WORKERS=true (unencrypted workers allowed until HTTPS works)" else ""}")
+    val proxy = s.trustedProxy.fold("")(p => s"; behind the reverse proxy $p (TRUSTED_PROXY)")
+    println(s"[gateway] workers: $nets; key store ${s.keysFile}$proxy${if s.plainWorkers then "; PLAIN_WORKERS=true (unencrypted workers allowed until HTTPS works)" else ""}")
     running
 
   /** Checks at the WebSocket upgrade, in the order of PROTOCOL.md: address (403), encryption

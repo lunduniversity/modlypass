@@ -14,6 +14,17 @@ object LinkRules {
     val seconds = math.min(maxSeconds.toDouble, math.pow(2, exponent))
     (seconds * 1000 * (0.8 + 0.4 * math.max(0.0, math.min(random, 1.0)))).toLong
 
+  /** How long the worker keeps trying often after the gateway said it is restarting (1001). */
+  val RestartGraceSeconds: Int = 60
+
+  /** Delay before the next attempt. Right after the gateway closed with 1001 (restarting) it
+    * comes back within seconds, so the worker tries about every 2 seconds for a while instead of
+    * backing off; otherwise as `backoffMillis`.
+    */
+  def reconnectDelayMillis(attempt: Int, random: Double, gatewayRestarting: Boolean, maxSeconds: Int = 60): Long =
+    if gatewayRestarting then backoffMillis(2, random, maxSeconds)
+    else backoffMillis(attempt, random, maxSeconds)
+
   private val UrlPattern = """(wss?)://([^/:?#\s]+)(:\d{1,5})?(/[^\s]*)?""".r
 
   /** A gateway address the worker may use: ws:// or wss://, a host, an optional port and path. */

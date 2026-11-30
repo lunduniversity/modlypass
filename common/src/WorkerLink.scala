@@ -72,14 +72,17 @@ object WorkerLink {
       current: AtomicReference[WebSocket], holder: AtomicReference[Running]): Unit =
     // Local mutation: the attempt counter of a reconnect loop.
     var attempt = 0
+    var restartGraceUntil = 0L // nanoTime until which the gateway is taken to be restarting
     while !stopped.get() do
       val t0 = System.nanoTime()
-      val reason = session(cfg, log, current, holder)
+      val (reason, gatewayRestarting) = session(cfg, log, current, holder)
       holder.get().connectedAs = None
       if !stopped.get() then
         if System.nanoTime() - t0 > 60.seconds.toNanos then attempt = 0 // it worked for a while
+        if gatewayRestarting then restartGraceUntil = System.nanoTime() + LinkRules.RestartGraceSeconds.seconds.toNanos
         attempt += 1
-        val delay = LinkRules.backoffMillis(attempt, scala.util.Random.nextDouble(), cfg.maxBackoffSeconds)
+        val inGrace = System.nanoTime() < restartGraceUntil
+        val delay = LinkRules.reconnectDelayMillis(attempt, scala.util.Random.nextDouble(), inGrace, cfg.maxBackoffSeconds)
         log(f"gateway connection ended ($reason); next attempt in ${delay / 1000.0}%.1f s")
         try Thread.sleep(delay) catch case _: InterruptedException => ()
 
@@ -101,12 +104,15 @@ object WorkerLink {
 
   private def closeQuietly(c: AutoCloseable): Unit = try c.close() catch case NonFatal(_) => ()
 
-  /** One connection, from the upgrade until it ends. Returns why it ended. */
-  private def session(cfg: Config, log: String => Unit, current: AtomicReference[WebSocket], holder: AtomicReference[Running]): String =
+  /** One connection, from the upgrade until it ends. Returns why it ended, and whether the
+    * gateway said it is restarting (close code 1001). */
+  private def session(cfg: Config, log: String => Unit, current: AtomicReference[WebSocket],
+      holder: AtomicReference[Running]): (reason: String, gatewayRestarting: Boolean) =
     val outbox = Concurrent.Fifo[String]()
     val jobs = Concurrent.KeyValueStore[RequestId, Job]()
     val ended = CountDownLatch(1)
     val why = AtomicReference[String]("ended")
+    val restarting = java.util.concurrent.atomic.AtomicBoolean(false)
     @volatile var welcomed = false
     @volatile var lastPing = System.nanoTime()
 
@@ -176,6 +182,7 @@ object WorkerLink {
         ws.request(1) // the JDK answers with a pong by itself
         null
       override def onClose(ws: WebSocket, code: Int, reason: String): CompletionStage[?] =
+        if code == 1001 then restarting.set(true)
         end(s"closed by the gateway with $code${if reason.nonEmpty then s" ($reason)" else ""}")
         null
       override def onError(ws: WebSocket, error: Throwable): Unit =
@@ -188,7 +195,7 @@ object WorkerLink {
       try Right(builder.buildAsync(cfg.gateway, listener).get(cfg.connectTimeout.toSeconds + 5, TimeUnit.SECONDS))
       catch case NonFatal(e) => Left(describeConnectFailure(e))
     connected match
-      case Left(reason) => reason
+      case Left(reason) => (reason = reason, gatewayRestarting = false)
       case Right(ws) =>
         current.set(ws)
         send(cfg.hello) // hello first (rule 1)
@@ -209,12 +216,16 @@ object WorkerLink {
         jobs.snapshot.values.foreach(_.cancel())
         ws.abort()
         current.set(null)
-        why.get()
+        (reason = why.get(), gatewayRestarting = restarting.get())
 
   /** A short, content-free reason, e.g. "refused by the gateway: HTTP 401". */
   def describeConnectFailure(e: Throwable): String =
     val cause = Iterator.iterate(e)(_.getCause).takeWhile(_ != null).toList
     cause.collectFirst { case h: java.net.http.WebSocketHandshakeException => h } match
       case Some(h) => s"refused by the gateway: HTTP ${h.getResponse.statusCode()}"
-      case None => s"cannot connect: ${cause.lastOption.getOrElse(e).getClass.getSimpleName}"
+      case None => cause.lastOption.getOrElse(e) match
+        case _: java.net.ConnectException | _: java.nio.channels.ClosedChannelException |
+            _: java.net.http.HttpConnectTimeoutException =>
+          "the gateway does not answer (down or restarting)"
+        case root => s"cannot connect: ${root.getClass.getSimpleName}"
 }

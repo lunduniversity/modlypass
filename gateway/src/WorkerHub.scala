@@ -143,7 +143,7 @@ final class WorkerHub(limits: WorkerHub.Limits = WorkerHub.Limits(), log: String
               workers(w.id) = w
               changed.signalAll()
             }
-            log(s"worker ${w.id} connected: key=${Gateway.safeToken(keyName)} from=${Gateway.safeToken(from)} model=${Gateway.safeToken(h.model)} slots=${h.slots} node=${Gateway.safeToken(h.node)} gpu=${Gateway.safeToken(h.gpu)}")
+            log(s"worker ${w.id} connected: key=${Gateway.safeToken(keyName)} from=${Gateway.safeToken(from)} model=${Gateway.safeToken(h.model)} slots=${h.slots} node=${Gateway.safeToken(h.node)} gpu=${Gateway.safeToken(h.gpu.trim.replace(' ', '_'))}")
             heartbeat(w)
   }
 

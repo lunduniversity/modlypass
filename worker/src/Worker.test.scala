@@ -142,6 +142,11 @@ class WorkerTest extends munit.FunSuite {
     assertEquals(parseSlurmTime("", zone), None)
   }
 
+  test("times are shown on the local wall clock") {
+    val t = java.time.Instant.parse("2026-11-30T18:48:00Z")
+    assertEquals(localTime(t, java.time.ZoneId.of("Europe/Stockholm")), "2026-11-30 19:48:00")
+  }
+
   test("the worker stops the margin before the job ends, at once if that is past") {
     val end = java.time.Instant.parse("2026-11-30T18:32:10Z")
     val margin = java.time.Duration.ofSeconds(120)

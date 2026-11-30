@@ -300,13 +300,22 @@ object Worker {
   /** Safety net besides Slurm's TERM signal: close the gateway connection normally (1000) and stop
    *  Ollama `StopMargin` before the job's time limit, so the gateway stops sending requests in time
    *  even if the signal does not reach this JVM. */
+  /** A time as the reader's wall clock shows it, e.g. 2026-11-30 19:48:00. */
+  def localTime(t: java.time.Instant, zone: java.time.ZoneId): String =
+    java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(zone).format(t)
+
+  /** Set when the worker stops on purpose (Ctrl-C, Slurm's signal, the job's end), so that
+   *  Ollama ending then is not reported as a failure. */
+  private val stopping = java.util.concurrent.atomic.AtomicBoolean(false)
+
   private def stopBeforeJobEnd(link: Option[WorkerLink.Running], proc: os.SubProcess): Unit =
     jobEnd().foreach { end =>
       val delay = stopDelay(end, java.time.Instant.now(), StopMargin)
-      say(s"the Slurm job ends at $end; the worker stops ${StopMargin.toSeconds} s before that")
+      say(s"the Slurm job ends at ${localTime(end, java.time.ZoneId.systemDefault())}; the worker stops ${StopMargin.toSeconds} s before that")
       Thread.ofVirtual().start { () =>
         try
           Thread.sleep(delay.toMillis)
+          stopping.set(true)
           say("the Slurm job ends soon: closing the gateway connection and stopping Ollama")
           link.foreach(_.stop())
           proc.destroy()
@@ -376,9 +385,16 @@ object Worker {
         // Only in a terminal; in a batch job Slurm's time limit ends the worker.
         if Option(System.console()).exists(_.isTerminal) then say("Ctrl-C stops the worker and Ollama")
         stopBeforeJobEnd(link, proc)
+        // On Ctrl-C or Slurm's TERM, shutdown hooks run at the same time: this one marks the stop
+        // as wanted, os-lib's destroyOnExit hook stops Ollama, which ends waitFor below.
+        Runtime.getRuntime.addShutdownHook(Thread(() => stopping.set(true)))
         proc.waitFor()
-        say(s"ollama exited with code ${proc.exitCode()}")
+        Thread.sleep(200) // let a shutdown in progress set the flag first
         link.foreach(_.stop())
+        if stopping.get() then say("stopped; Ollama stopped too")
+        else
+          say(s"ollama exited unexpectedly with code ${proc.exitCode()}; see ${s.logFile}")
+          sys.exit(1)
   }
 
   private def gpuNames(): Either[String, List[String]] =

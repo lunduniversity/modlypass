@@ -12,6 +12,9 @@ class LinkRulesTest extends munit.FunSuite {
     assertEquals(backoffMillis(1, 0.999999), 1199L)
     assertEquals(backoffMillis(0, 0.5), 1000L)
     assertEquals(backoffMillis(5, 0.5, maxSeconds = 3), 3000L)
+    // after the gateway said it is restarting: about every 2 s, whatever the attempt
+    assertEquals(reconnectDelayMillis(6, 0.5, gatewayRestarting = true), 2000L)
+    assertEquals(reconnectDelayMillis(6, 0.5, gatewayRestarting = false), 32000L)
   }
 
   test("gateway URLs") {
