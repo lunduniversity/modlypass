@@ -105,6 +105,65 @@ class GatewayWorkerTest extends munit.FunSuite {
       case other => fail(s"expected welcome, got $other")
     w
 
+  /** As withGateway, with access to the hub's view of the workers. */
+  def withHub[A](limits: WorkerHub.Limits = WorkerHub.Limits())(f: (Int, WorkerHub) => A): A =
+    val dir = Files.createTempDirectory("modlypass-gw")
+    val store = dir.resolve("keys")
+    val key = KeyStore.create(store, Keys.Kind.Worker, "test").toOption.get
+    val gw = Gateway.serveWithHub(Gateway.Settings("127.0.0.1", 0, URI.create("http://127.0.0.1:1"),
+      dir.resolve("gateway.log"), keysFile = store), limits)
+    keys.put(gw.running.port, (key = key, store = store))
+    try f(gw.running.port, gw.hub) finally
+      gw.running.stop()
+      keys.remove(gw.running.port)
+
+  def welcomedAs(w: FakeWorker): Int = w.next() match
+    case Some(ToWorker.Welcome(_, v)) => v
+    case other => fail(s"expected welcome, got $other")
+
+  def eventually(cond: => Boolean, within: FiniteDuration = 5.seconds): Boolean =
+    val deadline = System.nanoTime() + within.toNanos
+    while !cond && System.nanoTime() < deadline do Thread.sleep(20)
+    cond
+
+  val status = new ToGateway.Status(gpuUtilPercent = 37, gpuMemUsedMiB = 24680, gpuMemTotalMiB = 46068, model = "m:1",
+    jobId = "17", queue = List(Protocol.QueuedJob("17", "RUNNING", "gpua40", "")))
+
+  test("protocol 2: a worker's status is kept and shown in the hub's view") {
+    withHub() { (port, hub) =>
+      val w = FakeWorker(port)
+      w.hello(protocol = 2)
+      assertEquals(welcomedAs(w), 2)
+      w.send(status)
+      assert(eventually(hub.views.headOption.flatMap(_.status).contains(status)), hub.views)
+      val v = hub.views.head
+      assertEquals((v.protocol, v.keyName, v.hello.node), (2, "test", "node01"))
+    }
+  }
+
+  test("protocol 1 worker with a version 2 gateway: welcomed as 1, requests work, status is an error") {
+    withHub() { (port, hub) =>
+      val w = FakeWorker(port)
+      w.hello(protocol = 1)
+      assertEquals(welcomedAs(w), 1)
+      val reply = post(port)
+      w.answer(w.nextRequest().id, sse)
+      assertEquals(reply.get().statusCode(), 200)
+      w.send(status) // not in version 1: the gateway must refuse it (rule 4)
+      assertEquals(w.awaitClose(), Some(1002))
+    }
+  }
+
+  test("a version 2 worker with an older gateway that speaks only version 1 is welcomed as 1") {
+    withHub(WorkerHub.Limits(highestProtocol = 1)) { (port, hub) =>
+      val w = FakeWorker(port)
+      w.hello(protocol = 2)
+      assertEquals(welcomedAs(w), 1)
+      assert(eventually(hub.views.nonEmpty))
+      assertEquals(hub.views.head.status, None)
+    }
+  }
+
   test("a streamed request goes through the worker; the log has token counts but no content") {
     withGateway() { (gw, logFile) =>
       val w = connected(gw.port)

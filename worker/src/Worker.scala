@@ -249,7 +249,8 @@ object Worker {
         else Left(s"$file does not hold a worker key (it should start with ${Keys.Kind.Worker.prefix})")
 
   /** Connect out to the gateway and relay to `backend`. Returns the running link. */
-  private def connectOut(s: Settings, gatewayUrl: String, backend: String, node: Host, gpu: String): WorkerLink.Running =
+  private def connectOut(s: Settings, gatewayUrl: String, backend: String, node: Host, gpu: String,
+      status: () => Protocol.ToGateway.Status = () => new Protocol.ToGateway.Status()): WorkerLink.Running =
     val key = readKey(s.keyFile) match
       case Left(msg) => fail(msg)
       case Right(None) => fail(missingKeyHint(s.keyFile))
@@ -258,7 +259,7 @@ object Worker {
       say("WARNING: plain ws:// to another host: the worker key and prompts travel unencrypted (allowed only until HTTPS works)")
     say(s"connecting out to the gateway at $gatewayUrl")
     val link = WorkerLink.start(
-      WorkerLink.Config(URI.create(gatewayUrl), key, backend, helloFor(s, node, gpu)),
+      WorkerLink.Config(URI.create(gatewayUrl), key, backend, helloFor(s, node, gpu), status = status),
       line => say(line))
     // Ctrl-C or the end of the Slurm job: close normally (1000) so the gateway knows at once.
     Runtime.getRuntime.addShutdownHook(Thread(() => link.stop()))
@@ -272,7 +273,7 @@ object Worker {
       case Left(msg) => fail(s"the model server at $backend does not answer: $msg")
       case Right(_) =>
         say(s"attached to the model server at $backend")
-        connectOut(s, s.gateway.get, backend, node, "attached").join()
+        connectOut(s, s.gateway.get, backend, node, "attached", statusSource(s, None)).join()
 
   /** The end time Slurm prints with `squeue -o %e` (local time, no zone), or None for UNLIMITED,
    *  N/A or anything else that is not a time. */
@@ -284,6 +285,65 @@ object Worker {
   def stopDelay(end: java.time.Instant, now: java.time.Instant, margin: Duration): Duration =
     val d = Duration.between(now, end.minus(margin))
     if d.isNegative then Duration.ZERO else d
+
+  /** One line of `nvidia-smi --query-gpu=utilization.gpu,memory.used,memory.total
+   *  --format=csv,noheader,nounits`, e.g. "37, 24680, 46068". */
+  def parseGpuUse(line: String): Option[(utilPercent: Int, usedMiB: Long, totalMiB: Long)] =
+    line.split(',').map(_.trim).toList match
+      case List(u, used, total) =>
+        for
+          a <- u.toIntOption
+          b <- used.toLongOption
+          c <- total.toLongOption
+        yield (utilPercent = a, usedMiB = b, totalMiB = c)
+      case _ => None
+
+  /** The output of `squeue -h -u USER -o %i|%T|%P|%S`: job id, state, partition, and the start
+   *  time (expected start for a waiting job; N/A when Slurm does not know), as UTC instants. */
+  def parseQueue(text: String, zone: java.time.ZoneId): List[Protocol.QueuedJob] =
+    text.linesIterator.map(_.trim).filter(_.nonEmpty).flatMap { line =>
+      line.split('|').toList match
+        case List(id, state, partition, start) if id.nonEmpty =>
+          Some(Protocol.QueuedJob(id, state, partition, parseSlurmTime(start, zone).map(_.toString).getOrElse("")))
+        case _ => None
+    }.toList
+
+  /** How often the worker asks Slurm for its queue: rarely, to spare the Slurm controller. */
+  val QueueEvery: Duration = Duration.ofMinutes(5)
+
+  /** Run a command quietly; its output, or None if it fails or is missing. */
+  private def runQuiet(cmd: String*): Option[String] =
+    try
+      val r = os.proc(cmd).call(check = false, timeout = 10000, stderr = os.Pipe)
+      if r.exitCode == 0 then Some(r.out.text()) else None
+    catch case scala.util.control.NonFatal(_) => None
+
+  /** What the worker reports in its status messages (protocol version 2). GPU use is read at
+   *  each call; the Slurm queue at most every QueueEvery. */
+  private def statusSource(s: Settings, end: Option[java.time.Instant]): () => Protocol.ToGateway.Status =
+    val zone = java.time.ZoneId.systemDefault()
+    val user = System.getProperty("user.name")
+    val queueCache = java.util.concurrent.atomic.AtomicReference[(at: Long, jobs: List[Protocol.QueuedJob])](
+      (at = System.nanoTime() - QueueEvery.toNanos - 1, jobs = Nil))
+    () =>
+      val gpu = runQuiet("nvidia-smi", "--query-gpu=utilization.gpu,memory.used,memory.total", "--format=csv,noheader,nounits")
+        .flatMap(t => parseGpuUse(t.linesIterator.nextOption().getOrElse("")))
+      val cached = queueCache.get()
+      val jobs =
+        if System.nanoTime() - cached.at < QueueEvery.toNanos then cached.jobs
+        else
+          val fresh = runQuiet("squeue", "-h", "-u", user, "-o", "%i|%T|%P|%S").map(parseQueue(_, zone)).getOrElse(Nil)
+          queueCache.set((at = System.nanoTime(), jobs = fresh))
+          fresh
+      new Protocol.ToGateway.Status(
+        gpuUtilPercent = gpu.map(_.utilPercent).getOrElse(-1),
+        gpuMemUsedMiB = gpu.map(_.usedMiB).getOrElse(-1L),
+        gpuMemTotalMiB = gpu.map(_.totalMiB).getOrElse(-1L),
+        model = s.model,
+        contextLength = s.contextLength,
+        jobId = sys.env.getOrElse("SLURM_JOB_ID", ""),
+        jobEnds = end.map(_.toString).getOrElse(""),
+        queue = jobs)
 
   /** Stop margin before the job's time limit, the same as --signal=TERM@120 in submit.sh. */
   val StopMargin: Duration = Duration.ofSeconds(120)
@@ -308,8 +368,8 @@ object Worker {
    *  Ollama ending then is not reported as a failure. */
   private val stopping = java.util.concurrent.atomic.AtomicBoolean(false)
 
-  private def stopBeforeJobEnd(link: Option[WorkerLink.Running], proc: os.SubProcess): Unit =
-    jobEnd().foreach { end =>
+  private def stopBeforeJobEnd(jobEnds: Option[java.time.Instant], link: Option[WorkerLink.Running], proc: os.SubProcess): Unit =
+    jobEnds.foreach { end =>
       val delay = stopDelay(end, java.time.Instant.now(), StopMargin)
       say(s"the Slurm job ends at ${localTime(end, java.time.ZoneId.systemDefault())}; the worker stops ${StopMargin.toSeconds} s before that")
       Thread.ofVirtual().start { () =>
@@ -380,11 +440,12 @@ object Worker {
         say(s"ready: OpenAI-compatible API at $base/v1 on $node")
         say(s"info written to ${s.infoFile}")
         if s.bind == "0.0.0.0" then say("NOTE: bound to 0.0.0.0, so other cluster users can reach this server while it runs")
-        val link = s.gateway.map(g => connectOut(s, g, base, node, gpu))
+        val jobEnds = jobEnd()
+        val link = s.gateway.map(g => connectOut(s, g, base, node, gpu, statusSource(s, jobEnds)))
         if link.isEmpty then say(s"on the gateway host, run:  ${tunnelCommand(user, node, s)}")
         // Only in a terminal; in a batch job Slurm's time limit ends the worker.
         if Option(System.console()).exists(_.isTerminal) then say("Ctrl-C stops the worker and Ollama")
-        stopBeforeJobEnd(link, proc)
+        stopBeforeJobEnd(jobEnds, link, proc)
         // On Ctrl-C or Slurm's TERM, shutdown hooks run at the same time: this one marks the stop
         // as wanted, os-lib's destroyOnExit hook stops Ollama, which ends waitFor below.
         Runtime.getRuntime.addShutdownHook(Thread(() => stopping.set(true)))

@@ -7,7 +7,18 @@ import upickle.implicits.{key, serializeDefaults}
   */
 object Protocol {
   type RequestId = Long
-  val Version = 1
+
+  /** The highest version this code speaks, and the lowest the gateway still accepts (rule 6). */
+  val Version = 2
+  val LowestVersion = 1
+
+  /** The first version with the status message. */
+  val StatusSince = 2
+
+  /** One of the project user's own Slurm jobs, as the worker sees it in the queue. Empty text
+    * means unknown. */
+  @serializeDefaults(true)
+  case class QueuedJob(id: String, state: String, partition: String = "", start: String = "") derives ReadWriter
 
   /** Gateway → worker. */
   @key("type")
@@ -33,7 +44,27 @@ object Protocol {
     case End(id: RequestId)
     @serializeDefaults(true) @key("failed")
     case Failed(id: RequestId, message: String)
+    /** Version 2: the worker's state, sent after welcome and then regularly. -1 or empty text
+      * means unknown. Never prompt or reply content, never other users' jobs. */
+    @serializeDefaults(true) @key("status")
+    case Status(
+      gpuUtilPercent: Int = -1,
+      gpuMemUsedMiB: Long = -1,
+      gpuMemTotalMiB: Long = -1,
+      model: String = "",
+      contextLength: Int = -1,
+      jobId: String = "",
+      jobEnds: String = "",
+      queue: List[QueuedJob] = Nil,
+      served: Long = 0,
+      uptimeSeconds: Long = 0
+    )
   }
+
+  /** Whether a message may be sent once `version` has been agreed. */
+  def allowedIn(version: Int, m: ToGateway): Boolean = m match
+    case _: ToGateway.Status => version >= StatusSince
+    case _ => true
 
   def encode(m: ToWorker): String = write(m)
   def encode(m: ToGateway): String = write(m)

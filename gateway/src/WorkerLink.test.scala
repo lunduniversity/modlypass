@@ -180,6 +180,45 @@ class WorkerLinkTest extends munit.FunSuite {
       w.stop(); gw.stop(); model.stop()
   }
 
+  test("protocol 2: the real link reports its status, with served requests filled in") {
+    val model = FakeModel()
+    val logFile = Files.createTempDirectory("modlypass-gw").resolve("gateway.log")
+    val gw = Gateway.serveWithHub(Gateway.Settings("127.0.0.1", 0, URI.create("http://127.0.0.1:1"), logFile, keysFile = store))
+    val w = WorkerLink.start(
+      WorkerLink.Config(URI.create(s"ws://127.0.0.1:${gw.running.port}/modlypass/worker"), Some(workerKey), model.url, hello,
+        status = () => new ToGateway.Status(gpuUtilPercent = 12, model = "m:1"), statusEvery = 200.millis),
+      line => println(s"[worker] $line"))
+    try
+      assert(awaitTrue(5.seconds)(gw.hub.views.headOption.flatMap(_.status).isDefined), "no status arrived")
+      assertEquals(gw.hub.views.head.protocol, 2)
+      assertEquals(chat(gw.running.port).statusCode(), 200)
+      assert(awaitTrue(5.seconds)(gw.hub.views.head.status.exists(s => s.served >= 1 && s.gpuUtilPercent == 12)),
+        gw.hub.views.head.status)
+    finally
+      w.stop(); gw.running.stop(); model.stop()
+  }
+
+  test("protocol 2 link with an older gateway (version 1 only): no status is sent, everything else works") {
+    val model = FakeModel()
+    val logFile = Files.createTempDirectory("modlypass-gw").resolve("gateway.log")
+    val gw = Gateway.serveWithHub(Gateway.Settings("127.0.0.1", 0, URI.create("http://127.0.0.1:1"), logFile, keysFile = store),
+      WorkerHub.Limits(highestProtocol = 1))
+    val w = WorkerLink.start(
+      WorkerLink.Config(URI.create(s"ws://127.0.0.1:${gw.running.port}/modlypass/worker"), Some(workerKey), model.url, hello,
+        statusEvery = 100.millis),
+      line => println(s"[worker] $line"))
+    try
+      assert(awaitTrue(5.seconds)(w.workerId.isDefined))
+      val id = w.workerId
+      Thread.sleep(500) // several status periods: a status sent anyway would close the connection with 1002
+      assertEquals(w.workerId, id, "the connection was replaced")
+      assertEquals(gw.hub.views.head.protocol, 1)
+      assertEquals(gw.hub.views.head.status, None)
+      assertEquals(chat(gw.running.port).statusCode(), 200)
+    finally
+      w.stop(); gw.running.stop(); model.stop()
+  }
+
   test("stop closes normally and the gateway counts no worker") {
     val model = FakeModel()
     val (gw, _) = startGateway()

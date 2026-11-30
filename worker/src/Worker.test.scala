@@ -142,6 +142,21 @@ class WorkerTest extends munit.FunSuite {
     assertEquals(parseSlurmTime("", zone), None)
   }
 
+  test("GPU use from nvidia-smi's csv line; anything else is unknown") {
+    assertEquals(parseGpuUse("37, 24680, 46068"), Some((utilPercent = 37, usedMiB = 24680L, totalMiB = 46068L)))
+    assertEquals(parseGpuUse("[N/A], 24680, 46068"), None)
+    assertEquals(parseGpuUse(""), None)
+  }
+
+  test("the Slurm queue: one job per line, start times as UTC instants, N/A as unknown") {
+    val zone = java.time.ZoneId.of("Europe/Stockholm")
+    val text = "4445774|RUNNING|gpua40|2026-11-30T20:32:11\n4445801|PENDING|gpua100i|N/A\n\ngarbage line\n"
+    assertEquals(parseQueue(text, zone), List(
+      Protocol.QueuedJob("4445774", "RUNNING", "gpua40", "2026-11-30T19:32:11Z"),
+      Protocol.QueuedJob("4445801", "PENDING", "gpua100i", "")))
+    assertEquals(parseQueue("", zone), Nil)
+  }
+
   test("times are shown on the local wall clock") {
     val t = java.time.Instant.parse("2026-11-30T18:48:00Z")
     assertEquals(localTime(t, java.time.ZoneId.of("Europe/Stockholm")), "2026-11-30 19:48:00")

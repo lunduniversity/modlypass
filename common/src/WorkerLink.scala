@@ -27,8 +27,14 @@ object WorkerLink {
     pingTimeout: FiniteDuration = 60.seconds,
     connectTimeout: FiniteDuration = 10.seconds,
     requestTimeout: FiniteDuration = 10.minutes,
-    maxBackoffSeconds: Int = 60
+    maxBackoffSeconds: Int = 60,
+    // Version 2: what the worker reports about its node; the link fills in served and uptime.
+    status: () => ToGateway.Status = () => new ToGateway.Status(), // `new` keeps the case's own type
+    statusEvery: FiniteDuration = 30.seconds
   )
+
+  private val startedAt = System.nanoTime()
+  private val served = Concurrent.Counter()
 
   /** A running link. `stop` closes the connection normally (1000) and ends the reconnect loop. */
   final class Running private[WorkerLink] (thread: Thread, stopped: java.util.concurrent.atomic.AtomicBoolean, current: AtomicReference[WebSocket]) {
@@ -143,7 +149,9 @@ object WorkerLink {
           while n >= 0 && !job.cancelled do
             if n > 0 then send(ToGateway.Chunk(id, String(buf, 0, n)))
             n = reader.read(buf)
-          if !job.cancelled then send(ToGateway.End(id))
+          if !job.cancelled then
+            send(ToGateway.End(id))
+            served.inc()
       catch case NonFatal(e) =>
         // After cancel the gateway has forgotten the id, so nothing more is sent (rule 4).
         if !job.cancelled then send(ToGateway.Failed(id, s"model server unreachable or failed: ${e.getClass.getSimpleName}"))
@@ -158,6 +166,16 @@ object WorkerLink {
           welcomed = true
           holder.get().connectedAs = Some(workerId)
           log(s"connected to the gateway as $workerId (protocol $version)")
+          if version >= Protocol.StatusSince then
+            Concurrent.run {
+              try
+                while ended.getCount > 0 do
+                  val s = try cfg.status() catch case NonFatal(_) => new ToGateway.Status()
+                  send(s.copy(served = served.get,
+                    uptimeSeconds = (System.nanoTime() - startedAt) / 1000000000L))
+                  ended.await(cfg.statusEvery.toMillis, TimeUnit.MILLISECONDS)
+              catch case _: InterruptedException => ()
+            }
         case Right(ToWorker.Request(id, method, path, body)) =>
           if welcomed then
             val job = Job()

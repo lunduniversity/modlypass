@@ -305,6 +305,10 @@ object Gateway {
     * (any free port, for tests); the actual one is Running.port.
     */
   def serve(s: Settings, limits: WorkerHub.Limits = WorkerHub.Limits()): Server.Running =
+    serveWithHub(s, limits).running
+
+  /** As `serve`, and also the worker hub, for tests that look at the workers' state. */
+  def serveWithHub(s: Settings, limits: WorkerHub.Limits = WorkerHub.Limits()): (running: Server.Running, hub: WorkerHub) =
     java.nio.file.Files.createDirectories(s.logFile.getParent)
     val hub = WorkerHub(limits, line => println(s"[gateway] $line"))
     // The longest matching prefix wins: / catches what /modlypass does not, and so on.
@@ -328,7 +332,7 @@ object Gateway {
     val nets = if s.workerNets.isEmpty then "loopback only" else s"loopback and ${s.workerNets.size} network(s) from WORKER_NETS"
     val proxy = s.trustedProxy.fold("")(p => s"; behind the reverse proxy $p (TRUSTED_PROXY)")
     println(s"[gateway] workers: $nets; key store ${s.keysFile}$proxy${if s.plainWorkers then "; PLAIN_WORKERS=true (unencrypted workers allowed until HTTPS works)" else ""}")
-    running
+    (running = running, hub = hub)
 
   /** Checks at the WebSocket upgrade, in the order of PROTOCOL.md: address (403), encryption
     * (403), then the worker key (401). A refusal is logged with time, address and the failed

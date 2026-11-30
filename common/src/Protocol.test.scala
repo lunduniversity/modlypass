@@ -73,6 +73,34 @@ class ProtocolTest extends munit.FunSuite {
     assert(!err.contains(secret), err)
   }
 
+  // Version 2 adds one message type, status (worker → gateway). Its example from PROTOCOL.md:
+  val statusExample: (ToGateway, String) =
+    Status(37, 24680, 46068, "qwen3-coder:30b", 65536, "4445774", "2026-11-30T21:32:11Z",
+      List(QueuedJob("4445774", "RUNNING", "gpua40", "2026-11-30T19:32:11Z"), QueuedJob("4445801", "PENDING", "gpua100i", "")),
+      12, 3600) ->
+      ("""{"type":"status","gpuUtilPercent":37,"gpuMemUsedMiB":24680,"gpuMemTotalMiB":46068,"model":"qwen3-coder:30b",""" +
+        """"contextLength":65536,"jobId":"4445774","jobEnds":"2026-11-30T21:32:11Z","queue":[""" +
+        """{"id":"4445774","state":"RUNNING","partition":"gpua40","start":"2026-11-30T19:32:11Z"},""" +
+        """{"id":"4445801","state":"PENDING","partition":"gpua100i","start":""}],"served":12,"uptimeSeconds":3600}""")
+
+  test("version 2: the status example encodes and decodes as in PROTOCOL.md") {
+    val (m, json) = statusExample
+    assertEquals(encode(m), json)
+    assertEquals(decodeToGateway(json), Right(m))
+  }
+
+  test("version 2: a status with nothing known writes every field with its default (rule 5)") {
+    assertEquals(encode(Status()),
+      """{"type":"status","gpuUtilPercent":-1,"gpuMemUsedMiB":-1,"gpuMemTotalMiB":-1,"model":"","contextLength":-1,""" +
+        """"jobId":"","jobEnds":"","queue":[],"served":0,"uptimeSeconds":0}""")
+  }
+
+  test("status may be sent only once version 2 is agreed; the version 1 messages in every version") {
+    assert(!allowedIn(1, Status()))
+    assert(allowedIn(2, Status()))
+    for (m, _) <- toGatewayExamples do assert(allowedIn(1, m) && allowedIn(2, m))
+  }
+
   test("version negotiation picks the highest common version") {
     assertEquals(negotiate(workerHighest = 1, gatewayLowest = 1, gatewayHighest = 1), Some(1))
     assertEquals(negotiate(workerHighest = 3, gatewayLowest = 1, gatewayHighest = 2), Some(2))

@@ -32,6 +32,10 @@ final class WorkerHub(limits: WorkerHub.Limits = WorkerHub.Limits(), log: String
   /** Connected workers and waiting requests, for the health check. */
   def status: (workers: Int, waiting: Int) = locked((workers = workers.size, waiting = queue.size))
 
+  /** What the admin page shows about each connected worker (no keys, no content). */
+  def views: List[WorkerView] = locked(workers.values.toList.map(w =>
+    WorkerView(w.id, w.hello, w.protocol, w.keyName, w.from, w.connectedAt, w.busy, w.latest.map(_.status), w.latest.map(_.at))))
+
   private def loads: List[Load] = workers.values.map(w => Load(w.id, w.hello.slots, w.busy)).toList
 
   private def take(id: WorkerId): Slot =
@@ -124,6 +128,7 @@ final class WorkerHub(limits: WorkerHub.Limits = WorkerHub.Limits(), log: String
         case Right(m) =>
           me match
             case None => ws.close(1002, "hello must come first")
+            case Some(w) if !Protocol.allowedIn(w.protocol, m) => ws.close(1002, s"not in protocol version ${w.protocol}")
             case Some(w) => deliver(w, m)
 
     override def onPong(): Unit = me.foreach(_.lastPong = System.nanoTime())
@@ -131,11 +136,11 @@ final class WorkerHub(limits: WorkerHub.Limits = WorkerHub.Limits(), log: String
     def onClose(code: Int, reason: String): Unit = me.foreach(w => lost(w, s"closed with $code"))
 
     private def welcome(h: ToGateway.Hello): Unit =
-      (Protocol.negotiate(h.protocol, Protocol.Version, Protocol.Version), Routing.checkSlots(h.slots)) match
-        case (None, _) => ws.close(4000, s"accepted protocol versions: ${Protocol.Version}")
+      (Protocol.negotiate(h.protocol, Protocol.LowestVersion, limits.highestProtocol), Routing.checkSlots(h.slots)) match
+        case (None, _) => ws.close(4000, s"accepted protocol versions: ${Protocol.LowestVersion} to ${limits.highestProtocol}")
         case (_, Left(m)) => ws.close(1002, m)
         case (Some(v), Right(_)) =>
-          val w = Worker(s"w${workerNumbers.inc()}", h, ws)
+          val w = Worker(s"w${workerNumbers.inc()}", h, ws, v, keyName, from)
           // Welcome first: no request may reach the worker before it (PROTOCOL.md rule 1).
           if ws.send(Protocol.encode(ToWorker.Welcome(w.id, v))) then
             me = Some(w)
@@ -143,7 +148,7 @@ final class WorkerHub(limits: WorkerHub.Limits = WorkerHub.Limits(), log: String
               workers(w.id) = w
               changed.signalAll()
             }
-            log(s"worker ${w.id} connected: key=${Gateway.safeToken(keyName)} from=${Gateway.safeToken(from)} model=${Gateway.safeToken(h.model)} slots=${h.slots} node=${Gateway.safeToken(h.node)} gpu=${Gateway.safeToken(h.gpu.trim.replace(' ', '_'))}")
+            log(s"worker ${w.id} connected: key=${Gateway.safeToken(keyName)} from=${Gateway.safeToken(from)} model=${Gateway.safeToken(h.model)} slots=${h.slots} node=${Gateway.safeToken(h.node)} gpu=${Gateway.safeToken(h.gpu.trim.replace(' ', '_'))} protocol=$v")
             heartbeat(w)
   }
 
@@ -153,6 +158,7 @@ final class WorkerHub(limits: WorkerHub.Limits = WorkerHub.Limits(), log: String
       case ToGateway.Chunk(id, data) => offer(w, id, Event.Data(data))
       case ToGateway.End(id) => offer(w, id, Event.Done); w.inFlight.remove(id)
       case ToGateway.Failed(id, message) => offer(w, id, Event.Failed(message)); w.inFlight.remove(id)
+      case s: ToGateway.Status => w.latest = Some((status = s, at = java.time.Instant.now()))
       case _: ToGateway.Hello => () // handled before
 
   /** Pass an event on. If the client has fallen too far behind, stop the request on the worker
@@ -205,7 +211,21 @@ object WorkerHub {
     pongTimeout: FiniteDuration = 60.seconds,
     firstEventWithin: FiniteDuration = 10.minutes,
     betweenEvents: FiniteDuration = 10.minutes,
-    maxBufferedEvents: Int = 4096 // per request; chunks are small, so this is a few MB at most
+    maxBufferedEvents: Int = 4096, // per request; chunks are small, so this is a few MB at most
+    highestProtocol: Int = Protocol.Version // lower only in tests of an older gateway
+  )
+
+  /** A connected worker as the admin page sees it. */
+  final case class WorkerView(
+    id: WorkerId,
+    hello: ToGateway.Hello,
+    protocol: Int,
+    keyName: String,
+    from: String,
+    connectedAt: java.time.Instant,
+    busy: Int,
+    status: Option[ToGateway.Status],
+    statusAt: Option[java.time.Instant]
   )
 
   /** Why a request got no slot. */
@@ -221,7 +241,10 @@ object WorkerHub {
   }
 
   /** A connected worker. Mutable parts are guarded by the hub's lock or are thread-safe. */
-  final class Worker private[WorkerHub] (val id: WorkerId, val hello: ToGateway.Hello, private[WorkerHub] val ws: Server.WebSocket) {
+  final class Worker private[WorkerHub] (val id: WorkerId, val hello: ToGateway.Hello, private[WorkerHub] val ws: Server.WebSocket,
+      val protocol: Int, val keyName: String, val from: String) {
+    val connectedAt: java.time.Instant = java.time.Instant.now()
+    @volatile private[WorkerHub] var latest: Option[(status: ToGateway.Status, at: java.time.Instant)] = None
     private[WorkerHub] var busy = 0
     @volatile private[WorkerHub] var gone = false
     @volatile private[WorkerHub] var lastPong: Long = System.nanoTime()

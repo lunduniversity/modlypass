@@ -1,8 +1,9 @@
 # modlypass worker protocol
 
-**Status: protocol version 1, reviewed 2026-11-28.** The messages are implemented and tested in
-[`common/src/Protocol.scala`](common/src/Protocol.scala); the WebSocket transport is not
-implemented yet (iteration 2 in [`PRD.md`](PRD.md)). Comments from colleagues are welcome.
+**Status: protocol version 2 (2026-11-30); version 1 reviewed 2026-11-28.** Implemented and
+tested in [`common/src/Protocol.scala`](common/src/Protocol.scala), over WebSocket since
+iteration 2 ([`PRD.md`](PRD.md)). Version 2 adds one message, `status`; the gateway still
+accepts version 1 workers (rule 6). Comments from colleagues are welcome.
 
 This is how a **worker** (running in a batch job on an HPC GPU node, next to the model server)
 talks to the **gateway** (where students' coding agents connect). The worker opens the
@@ -76,9 +77,10 @@ also when it has its default value.
 | `chunk` | `id`, `data` (string) | The next piece of the response body, passed on unchanged (for streaming: server-sent-event lines). |
 | `end` | `id` | The response body is complete. |
 | `failed` | `id`, `message` (string) | The request could not be completed (model server unreachable, connection lost). |
+| `status` (version 2) | `gpuUtilPercent` (int), `gpuMemUsedMiB`, `gpuMemTotalMiB` (long), `model` (string), `contextLength` (int), `jobId`, `jobEnds` (string, UTC instant), `queue` (list of `{id, state, partition, start}`), `served` (long), `uptimeSeconds` (long); all with defaults: -1, empty text or empty list for unknown, 0 for the counters | The worker's state, sent right after `welcome` and then about every 30 seconds. `queue` holds the project user's own jobs only, read from Slurm at most every 5 minutes. Never prompt or reply content. |
 
-`node` and `gpu` are for the admin's log and status view. The public health endpoint does not
-show them.
+`node`, `gpu` and the `status` fields are for the admin's log and status view. The public health
+endpoint does not show them.
 
 ### Examples
 
@@ -93,6 +95,19 @@ show them.
 {"type":"cancel","id":17}
 {"type":"failed","id":17,"message":"model server unreachable"}
 ```
+
+Version 2 (the example is in the test suite):
+
+```json
+{"type":"status","gpuUtilPercent":37,"gpuMemUsedMiB":24680,"gpuMemTotalMiB":46068,"model":"qwen3-coder:30b","contextLength":65536,"jobId":"4445774","jobEnds":"2026-11-30T21:32:11Z","queue":[{"id":"4445774","state":"RUNNING","partition":"gpua40","start":"2026-11-30T19:32:11Z"},{"id":"4445801","state":"PENDING","partition":"gpua100i","start":""}],"served":12,"uptimeSeconds":3600}
+```
+
+### Version history
+
+| Version | Change | Gateway accepts |
+|---|---|---|
+| 1 | The messages above except `status` (2026-11-28). | yes, until all workers run version 2 |
+| 2 | New message `status`, worker → gateway (2026-11-30). A version 1 worker simply sends none; a `status` in a version 1 connection is a protocol error (1002). | yes |
 
 ## Sequences
 
@@ -291,7 +306,11 @@ import upickle.implicits.key
 
 object Protocol {
   type RequestId = Long
-  val Version = 1
+  val Version = 2        // highest spoken
+  val LowestVersion = 1  // lowest the gateway accepts
+  val StatusSince = 2
+
+  case class QueuedJob(id: String, state: String, partition: String = "", start: String = "") derives ReadWriter
 
   @key("type")
   enum ToWorker derives ReadWriter:
@@ -306,5 +325,10 @@ object Protocol {
     @key("chunk")  case Chunk(id: RequestId, data: String)
     @key("end")    case End(id: RequestId)
     @key("failed") case Failed(id: RequestId, message: String)
+    @key("status") case Status(gpuUtilPercent: Int = -1, gpuMemUsedMiB: Long = -1, gpuMemTotalMiB: Long = -1,
+      model: String = "", contextLength: Int = -1, jobId: String = "", jobEnds: String = "",
+      queue: List[QueuedJob] = Nil, served: Long = 0, uptimeSeconds: Long = 0)  // version 2
+
+  def allowedIn(version: Int, m: ToGateway): Boolean  // status only from version 2
 }
 ```
