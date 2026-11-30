@@ -57,6 +57,59 @@ class GatewayRelayTest extends munit.FunSuite {
       backend.stop()
   }
 
+  test("through the reverse proxy the API needs HTTPS and a valid API key; the log names the key, never shows it") {
+    val backend = Server.start("127.0.0.1", 0, backendRoutes)
+    val dir = Files.createTempDirectory("modlypass-gw")
+    val keys = dir.resolve("keys")
+    val key = KeyStore.create(keys, Keys.Kind.Api, "student01").toOption.get
+    val workerKey = KeyStore.create(keys, Keys.Kind.Worker, "w").toOption.get
+    // The test client connects from loopback, so loopback plays the reverse proxy here.
+    val settings = Gateway.Settings("127.0.0.1", 0, URI.create(s"http://127.0.0.1:${backend.port}"), dir.resolve("gateway.log"),
+      keysFile = keys, trustedProxy = Some("127.0.0.1"))
+    val gw = Gateway.serve(settings)
+    def post(headers: (String, String)*): HttpResponse[String] =
+      val b = HttpRequest.newBuilder(URI.create(s"http://127.0.0.1:${gw.port}/modlypass/v1/chat/completions"))
+        .header("Content-Type", "application/json")
+      headers.foreach((k, v) => b.header(k, v))
+      client.send(b.POST(HttpRequest.BodyPublishers.ofString("""{"model":"m:1","stream":true}""")).build(),
+        HttpResponse.BodyHandlers.ofString())
+    val https = "X-Forwarded-Proto" -> "https"
+    val fwd = "X-Forwarded-For" -> "198.51.100.7"
+    try
+      assertEquals(post(https, fwd, "Authorization" -> s"Bearer $key").statusCode(), 200)
+      assertEquals(post(https, fwd).statusCode(), 401)
+      assertEquals(post(https, fwd, "Authorization" -> "Bearer mpk_wrong").statusCode(), 401)
+      assertEquals(post(https, fwd, "Authorization" -> s"Bearer $workerKey").statusCode(), 401)
+      assertEquals(post(fwd, "Authorization" -> s"Bearer $key").statusCode(), 403) // not HTTPS
+      KeyStore.revoke(keys, Keys.Kind.Api, "student01")
+      assertEquals(post(https, fwd, "Authorization" -> s"Bearer $key").statusCode(), 401)
+
+      val log = Files.readString(dir.resolve("gateway.log"))
+      assert(log.contains("status=200") && log.contains("from=198.51.100.7 user=student01"), log)
+      assert(!log.contains(key) && !log.contains(workerKey), "keys never reach the log")
+    finally
+      gw.stop()
+      backend.stop()
+  }
+
+  test("on loopback (the teacher's tunnel) no key is needed, but a wrong API key is refused") {
+    val backend = Server.start("127.0.0.1", 0, backendRoutes)
+    val dir = Files.createTempDirectory("modlypass-gw")
+    val gw = Gateway.serve(Gateway.Settings("127.0.0.1", 0, URI.create(s"http://127.0.0.1:${backend.port}"),
+      dir.resolve("gateway.log"), keysFile = dir.resolve("keys")))
+    def post(auth: Option[String]): Int =
+      val b = HttpRequest.newBuilder(URI.create(s"http://127.0.0.1:${gw.port}/modlypass/v1/chat/completions"))
+      auth.foreach(a => b.header("Authorization", a))
+      client.send(b.POST(HttpRequest.BodyPublishers.ofString("{}")).build(), HttpResponse.BodyHandlers.ofString()).statusCode()
+    try
+      assertEquals(post(None), 200)
+      assertEquals(post(Some("Bearer none")), 200) // clients that need some key text, e.g. OpenCode's "none"
+      assertEquals(post(Some("Bearer mpk_wrong")), 401)
+    finally
+      gw.stop()
+      backend.stop()
+  }
+
   test("backend down: relay answers 502 and health 503") {
     val logFile = Files.createTempDirectory("modlypass-gw").resolve("gateway.log")
     val gw = Gateway.serve(Gateway.Settings("127.0.0.1", 0, URI.create("http://127.0.0.1:1"), logFile))

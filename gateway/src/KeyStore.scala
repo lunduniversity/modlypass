@@ -87,7 +87,8 @@ object KeyStore {
 
   val adminUsage: String =
     """usage: scala run gateway -- worker-key new NAME | worker-key list | worker-key revoke NAME [--keys FILE]
-      |       (api-key the same, from iteration 3; default FILE ~/.config/modlypass/keys)""".stripMargin
+      |       api-key new NAME | api-key list | api-key revoke NAME [--keys FILE]   (one per student)
+      |       default FILE ~/.config/modlypass/keys""".stripMargin
 
   private val kindWords: Map[String, Kind] = Map("worker-key" -> Kind.Worker, "api-key" -> Kind.Api)
 

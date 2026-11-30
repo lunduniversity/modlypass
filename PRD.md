@@ -585,6 +585,7 @@ Open questions we investigate with measurements before anything is decided. We a
 * Feature: apiKeys has
   * Spec: Every request must carry a valid key in the Authorization header. Only a hash of each key is stored. A key can be revoked.
   * Comment: Uses the keyStore of iteration 2 with the kind API key; a worker key is never accepted for API requests, nor an API key for the worker connection.
+  * Comment: Implemented 2026-11-30. Through the trusted reverse proxy a request must have come in over HTTPS (X-Forwarded-Proto) and carry a valid API key (401 otherwise); plain HTTP from the network gets 403, so keys never travel unencrypted. On loopback (the teacher's SSH tunnel) no key is needed, but a text that looks like a key is checked, so a wrong key shows at once. The metadata log records the key's name (user=...) and the real client address. The rule is pure, Access.checkApiOrigin in safe mode.
 
 * Feature: adminKeyCommand has
   * Spec: An admin command creates, lists and revokes keys, one per user.
@@ -605,7 +606,7 @@ Open questions we investigate with measurements before anything is decided. We a
 
 * Feature: adminPage has
   * Spec: A read-only page on the gateway for the teacher, usable on a phone: connected workers with node, GPU, model, busy slots, job end time and latest status; the queue length; waiting jobs on the HPC centre; the latest requests from the metadata log (time, model, tokens, time to first token, never content); errors and refused workers.
-  * Spec: Login with an admin key (kind admin, prefix mpa_, in the keyStore, only its hash stored). A form login so that the browser can save the key like a password; after login a session cookie (HttpOnly, Secure, SameSite=Strict) that expires; a limit on failed attempts per address; logout. The page never shows keys.
+  * Spec: Login with an admin key (kind admin, prefix mpa_, in the keyStore, only its hash stored). An ordinary, recognisable login form with a user name (the key's name) and a password (the key), so that browsers and password managers offer to save it and fill it in later, also on a phone; after login a session cookie (HttpOnly, Secure, SameSite=Strict) that expires; a limit on failed attempts per address; logout. The page never shows keys.
   * Why: The page becomes public through the reverse proxy, so it needs its own login, and the teacher must be able to check the service from anywhere during the course.
   * Comment: Boundary: the gateway cannot start or cancel jobs on the HPC centre; that needs a login with two-factor authentication, and the gateway must not hold such credentials. An empty worker list means: start a job.
 

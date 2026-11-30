@@ -76,7 +76,9 @@ object Gateway {
       |  config file keys: BIND, PORT, BACKEND, LOG (default file ~/.config/modlypass/settings.conf)
       |  workers: KEYS (key store), WORKER_NETS (e.g. 192.0.2.0/24; empty = loopback only),
       |           TRUSTED_PROXY (reverse proxy address), PLAIN_WORKERS (true only until HTTPS works)
-      |  --bind 0.0.0.0 lets a reverse proxy on another host connect; the relay stays loopback-only
+      |  --bind 0.0.0.0 lets a reverse proxy on another host connect; the API then needs an API key
+      |  through the proxy over HTTPS (TRUSTED_PROXY), and stays open without a key on loopback only
+      |  keys: worker-key / api-key new NAME | list | revoke NAME
       |  default log: ~/.local/state/modlypass/gateway.log""".stripMargin
 
   // ---------- pure core ----------
@@ -163,7 +165,8 @@ object Gateway {
     from: String,
     model: Option[String] = None,
     stream: Option[Boolean] = None,
-    usage: Option[(promptTokens: Int, completionTokens: Int)] = None
+    usage: Option[(promptTokens: Int, completionTokens: Int)] = None,
+    user: Option[String] = None // the API key's name, never the key
   )
 
   /** Client-supplied text may reach the log only as a short run of harmless characters,
@@ -186,7 +189,8 @@ object Gateway {
       s"stream=${e.stream.map(_.toString).getOrElse("-")}",
       s"prompt_tokens=${e.usage.map(_.promptTokens.toString).getOrElse("-")}",
       s"completion_tokens=${e.usage.map(_.completionTokens.toString).getOrElse("-")}",
-      s"from=${safeToken(e.from)}"
+      s"from=${safeToken(e.from)}",
+      s"user=${e.user.map(safeToken).getOrElse("-")}"
     ).mkString(" ")
 
   /** The model name and stream flag from an OpenAI request body; nothing else is read. */
@@ -293,7 +297,8 @@ object Gateway {
     firstByteMs: Long,
     model: Option[String] = None,
     stream: Option[Boolean] = None,
-    usage: Option[(promptTokens: Int, completionTokens: Int)] = None
+    usage: Option[(promptTokens: Int, completionTokens: Int)] = None,
+    user: Option[String] = None
   )
 
   /** Start serving; returns at once with the running server. The port in the settings may be 0
@@ -314,7 +319,10 @@ object Gateway {
     running.addStopHook(() => hub.shutdown())
     println(s"[gateway] modlypass gateway $Version on http://${s.bind}:${running.port}$Prefix/  backend ${s.backend}")
     if s.bind != "127.0.0.1" then
-      println(s"[gateway] NOTE: bound to ${s.bind}: info page and health are reachable from the network; the relay stays loopback-only")
+      println(s"[gateway] NOTE: bound to ${s.bind}: info page and health are reachable from the network")
+    val api = s.trustedProxy.fold("loopback only (set TRUSTED_PROXY to serve it through a reverse proxy)")(p =>
+      s"loopback without a key, and with an API key through $p over HTTPS")
+    println(s"[gateway] API: $api")
     println(s"[gateway] OpenAI base URL: http://localhost:${running.port}${RelayPrefix.stripSuffix("/")}")
     println(s"[gateway] metadata log: ${s.logFile}")
     val nets = if s.workerNets.isEmpty then "loopback only" else s"loopback and ${s.workerNets.size} network(s) from WORKER_NETS"
@@ -364,10 +372,11 @@ object Gateway {
       firstByteMs = result.firstByteMs,
       totalMs = (System.nanoTime() - t0) / 1000000,
       bytes = result.bytes,
-      from = ex.remoteAddress.getHostAddress,
+      from = Access.realAddress(ex.remoteAddress.getHostAddress, ex.header("X-Forwarded-For"), s.trustedProxy),
       model = result.model,
       stream = result.stream,
-      usage = result.usage
+      usage = result.usage,
+      user = result.user
     ))
     println(s"[gateway] $line")
     appendLog(s.logFile, line)
@@ -412,10 +421,37 @@ object Gateway {
     val st = hub.status
     respond(ex, if st.workers > 0 || probe.isRight then 200 else 503, healthJson(probe, uptime, st.workers, st.waiting))
 
-  /** A connected worker first; the backend URL (the SSH tunnel) only when no worker is connected. */
+  /** Who may use the API (PRD: Feature apiKeys): through the reverse proxy over HTTPS with a valid
+    * API key; on loopback (the teacher's SSH tunnel) without one. A key that looks like an API key
+    * is always checked, also on loopback, so a wrong key shows at once. Right: the key's name.
+    */
+  private def apiAccess(ex: Exchange, s: Settings): Either[Outcome, Option[String]] =
+    val remote = ex.remoteAddress.getHostAddress
+    Access.checkApiOrigin(remote, ex.header("X-Forwarded-Proto"), s.trustedProxy) match
+      case Left(_) =>
+        Left(respond(ex, 403, """{"error":"use https:// through the gateway's public address"}"""))
+      case Right(keyRequired) =>
+        val presented = Access.bearer(ex.header("Authorization")).filter(k => keyRequired || Keys.kindOf(k).isDefined)
+        presented match
+          case None if keyRequired =>
+            Left(respond(ex, 401, """{"error":"missing API key; send it as Authorization: Bearer mpk_..."}"""))
+          case None => Right(None)
+          case Some(key) =>
+            KeyStore.check(s.keysFile, Keys.Kind.Api, key) match
+              case Left(problem) =>
+                println(s"[gateway] key store problem: $problem")
+                Left(respond(ex, 503, """{"error":"the gateway cannot check keys right now"}"""))
+              case Right(None) => Left(respond(ex, 401, """{"error":"unknown or revoked API key"}"""))
+              case Right(Some(entry)) => Right(Some(entry.name))
+
   private def relay(ex: Exchange, s: Settings, hub: WorkerHub, limits: WorkerHub.Limits): Outcome =
-    if !isLoopback(ex.remoteAddress) then respond(ex, 403, """{"error":"relay is loopback-only"}""")
-    else (backendUri(s.backend, ex.path, ex.rawQuery), Routing.workerPath(Prefix, ex.path, ex.rawQuery)) match
+    apiAccess(ex, s) match
+      case Left(refused) => refused
+      case Right(user) => relayAllowed(ex, s, hub, limits).copy(user = user)
+
+  /** A connected worker first; the backend URL (the SSH tunnel) only when no worker is connected. */
+  private def relayAllowed(ex: Exchange, s: Settings, hub: WorkerHub, limits: WorkerHub.Limits): Outcome =
+    (backendUri(s.backend, ex.path, ex.rawQuery), Routing.workerPath(Prefix, ex.path, ex.rawQuery)) match
       case (Some(target), Some(workerPath)) =>
         val t0 = System.nanoTime()
         val requestBody = ex.readBody()

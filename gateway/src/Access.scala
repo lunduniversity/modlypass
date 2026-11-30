@@ -72,6 +72,18 @@ object Access {
     else if !(local || encrypted || plainAllowed) then Left(Refused.Unencrypted)
     else Right(from)
 
+  /** Whether an API request may go on, and whether it must carry an API key (PRD: Feature apiKeys).
+    * Through the trusted reverse proxy it must have come in over HTTPS and needs a key. Straight
+    * on loopback (the teacher's SSH tunnel) no key is needed. Anything else is plain HTTP from the
+    * network, refused so that keys never travel unencrypted.
+    */
+  def checkApiOrigin(remote: String, forwardedProto: Option[String], trustedProxy: Option[String]): Either[Refused, Boolean] =
+    val viaProxy = trustedProxy.contains(remote)
+    if viaProxy then
+      if forwardedProto.exists(_.trim.equalsIgnoreCase("https")) then Right(true) else Left(Refused.Unencrypted)
+    else if isLoopback(remote) then Right(false)
+    else Left(Refused.Unencrypted)
+
   /** The key from an Authorization header "Bearer <key>". */
   def bearer(header: Option[String]): Option[String] =
     header.map(_.trim).filter(_.startsWith("Bearer ")).map(_.drop("Bearer ".length).trim).filter(_.nonEmpty)

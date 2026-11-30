@@ -51,6 +51,19 @@ class AccessTest extends munit.FunSuite {
     assertEquals(checkWorkerOrigin("127.0.0.1", Some("8.8.8.8"), Some("https"), Some("127.0.0.1"), hpc, false), Left(Refused.Address))
   }
 
+  test("API origin: a key through the proxy over HTTPS, none on loopback, nothing else") {
+    assertEquals(checkApiOrigin("10.0.0.5", Some("https"), Some("10.0.0.5")), Right(true))
+    assertEquals(checkApiOrigin("127.0.0.1", None, Some("10.0.0.5")), Right(false))
+    assertEquals(checkApiOrigin("127.0.0.1", None, None), Right(false))
+    // the proxy without HTTPS, and plain HTTP straight from the network
+    assertEquals(checkApiOrigin("10.0.0.5", Some("http"), Some("10.0.0.5")), Left(Refused.Unencrypted))
+    assertEquals(checkApiOrigin("10.0.0.5", None, Some("10.0.0.5")), Left(Refused.Unencrypted))
+    assertEquals(checkApiOrigin("192.0.2.37", Some("https"), Some("10.0.0.5")), Left(Refused.Unencrypted))
+    assertEquals(checkApiOrigin("192.0.2.37", Some("https"), None), Left(Refused.Unencrypted))
+    // a proxy on the same host: requests through it need a key, although they come from loopback
+    assertEquals(checkApiOrigin("127.0.0.1", Some("https"), Some("127.0.0.1")), Right(true))
+  }
+
   test("bearer") {
     assertEquals(bearer(Some("Bearer mpw_abc")), Some("mpw_abc"))
     assertEquals(bearer(Some("Basic xyz")), None)

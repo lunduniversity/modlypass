@@ -2,9 +2,9 @@
 
 OpenAI-compatible gateway to coding models on shared GPUs, with per-user keys and fair-share budgets.
 
-> **Status: early pilot.** One user can do agentic coding with OpenCode or Pi through the
-> gateway and an Ollama worker on an HPC GPU node, connected by SSH tunnels, with streaming.
-> Next: the worker connecting out to the gateway ([`PROTOCOL.md`](PROTOCOL.md)). No API keys or multi-user features yet. This README is the design overview; requirements are in
+> **Status: early pilot.** The teacher does agentic coding with OpenCode or Pi through the
+> gateway and an Ollama worker on an HPC GPU node; the worker connects out to the gateway
+> ([`PROTOCOL.md`](PROTOCOL.md)). API keys work; fair sharing between users is next. This README is the design overview; requirements are in
 > [`PRD.md`](PRD.md). modlypass is a pilot at Lund University and **not** an official university
 > service.
 
@@ -147,10 +147,11 @@ login is the access control on that side. From iteration 2 a worker next to the 
 connects out to the gateway instead, over TLS and with a secret worker key
 ([`PROTOCOL.md`](PROTOCOL.md)).
 
-**API keys** (from iteration 3). Every request must carry a personal key in the `Authorization`
-header; requests without a valid key get `401`. Only a hash of each key is stored. Keys can be
-revoked and reissued at any time. Keys never travel over plain HTTP: clients connect through HTTPS
-or an SSH tunnel.
+**API keys** (from iteration 3). Every request through the reverse proxy must carry a personal key
+in the `Authorization` header; requests without a valid key get `401`. Only a hash of each key is
+stored. Keys can be revoked and reissued at any time. Keys never travel over plain HTTP: through
+the proxy only HTTPS is accepted, and plain HTTP from the network gets `403`. Loopback (the
+teacher's SSH tunnel) still works without a key; a key that is sent there is checked too.
 
 ### Limiting misuse and cost
 
@@ -240,9 +241,16 @@ edit: `PARTITION=gpua100i worker/start-interactive.sh` (at LUNARC COSMOS: `gpua4
 partition with idle nodes. `worker/show-queue.sh` lists your jobs and, for waiting ones, when
 Slurm expects to start them.
 
-Until the gateway is reachable over HTTPS, coding agents on your machine reach it through an SSH
+**API keys for users:** `scala run gateway -- api-key new <name>` (one per student), `api-key
+list`, `api-key revoke <name>`. With the gateway behind a reverse proxy (`TRUSTED_PROXY` set to
+its address, the proxy sending `X-Forwarded-For` and `X-Forwarded-Proto`), a user sets
+`https://<public-host>/modlypass/v1` as the OpenAI base URL and the key as the API key (in
+OpenCode `options.apiKey`, in Pi the provider's `apiKey`). The metadata log names the key
+(`user=<name>`), never the key itself.
+
+Without a reverse proxy, coding agents on the teacher's machine reach the gateway through an SSH
 tunnel: `client/tunnel.sh <gateway-host>` (or `GATEWAY_SSH=<ssh-host>` in the settings file),
-then use `http://localhost:8099/modlypass/v1` as the OpenAI base URL.
+then use `http://localhost:8099/modlypass/v1` as the OpenAI base URL; no key is needed there.
 
 Steps (the HPC side as at LUNARC COSMOS):
 
@@ -287,14 +295,15 @@ January 2027 and students get their keys at the first lecture).
       token counts; info page; worker warm-up; `scala build.scala` and shared code in `common/`;
       measurements with prompts up to 65k tokens and 128k context (see PRD.md). The vLLM trial
       moved to the course pilot.
-- [ ] **Iteration 2, the worker connects out** (planned 2026-11-29, ends as 0.0.3):
+- [x] **Iteration 2, the worker connects out** (0.0.3, 2026-11-30; checked on an A40):
       [`PROTOCOL.md`](PROTOCOL.md) (reviewed; messages implemented and tested), WebSocket
       transport, Jetty 12 behind a thin Scala facade, a request queue in the gateway with several
       workers and cancel, worker keys in a key store shared with the later API keys, HTTPS
       through the department's nginx, Slurm job script; Java 25 and Scala safe mode for pure
       code. Steps and decisions in `PRD.md`.
-- [ ] **Iteration 3, several users:** API keys, admin command, one request at a time per key, fair
-      queue, usage per key; two OpenCode clients at once.
+- [ ] **Iteration 3, several users:** API keys (done), admin command (done), one request at a
+      time per key, fair queue, usage per key; worker status and an admin page; two OpenCode
+      clients at once.
 - [ ] **Course pilot:** GPU-second budgets, `GET /me`, student messages, offline message, several
       workers with sticky routing, getting-started page.
 - [ ] Pilot report after the course: GPU-hours per student, peak load, queue waits, feedback.
