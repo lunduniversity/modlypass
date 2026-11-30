@@ -30,12 +30,12 @@ object AdminPage {
     """body{font-family:system-ui,sans-serif;margin:0 auto;padding:16px;max-width:60rem;background:#fff;color:#111}
       |h1{font-size:1.3rem}h2{font-size:1.1rem;margin-top:1.5rem}
       |table{border-collapse:collapse;width:100%;font-size:.9rem}td,th{text-align:left;padding:4px 6px;border-bottom:1px solid #ddd;vertical-align:top}
-      |pre{font-size:.75rem;overflow-x:auto;background:#f4f4f4;padding:8px}
+      |.scroll{overflow-x:auto}.scroll td{white-space:nowrap;font-size:.8rem}
       |.card{border:1px solid #ccc;border-radius:6px;padding:8px 12px;margin:8px 0}
       |.ok{color:#176f2c}.warn{color:#a15c00}.bad{color:#b00020}.muted{color:#666}
       |form.login{display:flex;flex-direction:column;gap:8px;max-width:22rem}
       |input{font-size:1rem;padding:6px}button{font-size:1rem;padding:6px 12px}
-      |@media (prefers-color-scheme:dark){body{background:#121212;color:#eee}pre{background:#1e1e1e}td,th{border-color:#333}.card{border-color:#444}.muted{color:#aaa}.ok{color:#6fd18a}.warn{color:#f0b35a}.bad{color:#ff7b8a}}""".stripMargin
+      |@media (prefers-color-scheme:dark){body{background:#121212;color:#eee}td,th{border-color:#333}.card{border-color:#444}.muted{color:#aaa}.ok{color:#6fd18a}.warn{color:#f0b35a}.bad{color:#ff7b8a}}""".stripMargin
 
   private def layout(title: String, body: String, refreshSeconds: Option[Int] = None): String =
     val refresh = refreshSeconds.fold("")(s => s"""<meta http-equiv="refresh" content="$s">""")
@@ -69,6 +69,32 @@ object AdminPage {
   private def instantText(text: String, zone: ZoneId): String =
     if text.isEmpty then "?" else
       try clock(Instant.parse(text), zone) catch case _: java.time.format.DateTimeParseException => escape(text)
+
+  /** One metadata log line as the page shows it: model requests, worker and admin events only. */
+  final case class LogRow(time: String, what: String, status: String, ttfb: String, tokens: String, user: String, from: String)
+
+  /** A log line ("<time> <METHOD|EVENT> [words] key=value ..."), or None for lines the page
+    * leaves out (the info page, health, the admin page's own requests, anything unparsable). */
+  def logRow(line: String): Option[LogRow] =
+    line.trim.split(' ').toList match
+      case time :: kind :: rest =>
+        val (pairs, words) = rest.partition(_.contains('='))
+        val kv = pairs.map(_.split("=", 2)).collect { case Array(k, v) => k -> v }.toMap
+        val path = if kind == "ADMIN" || kind == "WORKER" then "" else words.headOption.getOrElse("")
+        val interesting = path.contains("/v1/") || kind == "ADMIN" || kind == "WORKER"
+        if !interesting then None
+        else
+          val what = if path.nonEmpty then s"$kind ${path.stripPrefix("/modlypass")}" else (kind :: words).mkString(" ")
+          val tokens = (kv.get("prompt_tokens"), kv.get("completion_tokens")) match
+            case (Some(p), Some(c)) if p != "-" || c != "-" => s"$p / $c"
+            case _ => ""
+          Some(LogRow(time, what, kv.getOrElse("status", ""), kv.get("ttfb").filter(_ != "0ms").getOrElse(""),
+            tokens, kv.get("user").filter(_ != "-").getOrElse(""), kv.getOrElse("from", "")))
+      case _ => None
+
+  private def shortTime(text: String, zone: ZoneId): String =
+    try DateTimeFormatter.ofPattern("HH:mm:ss").withZone(zone).format(Instant.parse(text))
+    catch case _: java.time.format.DateTimeParseException => escape(text)
 
   /** What the page shows. */
   final case class View(
@@ -113,14 +139,22 @@ object AdminPage {
         val rows = jobs.map(j => s"<tr><td>${escape(j.id)}</td><td>${escape(j.state)}</td><td>${escape(j.partition)}</td><td>${instantText(j.start, v.zone)}</td></tr>").mkString
         s"<table><tr><th>Job</th><th>State</th><th>Partition</th><th>Start</th></tr>$rows</table>"
 
-    val log = if v.logTail.isEmpty then """<p class="muted">empty</p>"""
-      else s"<pre>${v.logTail.map(escape).mkString("\n")}</pre>"
+    val rows = v.logTail.flatMap(logRow).reverse.take(30) // newest first
+    val log = if rows.isEmpty then """<p class="muted">nothing yet</p>"""
+      else
+        val trs = rows.map { r =>
+          val cls = if r.status.startsWith("2") || r.status.startsWith("3") || r.status.isEmpty then "" else """ class="bad""""
+          s"""<tr$cls><td>${shortTime(r.time, v.zone)}</td><td>${escape(r.what)}</td><td>${escape(r.status)}</td>""" +
+            s"""<td>${escape(r.ttfb)}</td><td>${escape(r.tokens)}</td><td>${escape(r.user)}</td><td>${escape(r.from)}</td></tr>"""
+        }.mkString
+        s"""<div class="scroll"><table><tr><th>Time</th><th>What</th><th>Status</th><th>First token</th>""" +
+          s"""<th>Tokens in / out</th><th>User</th><th>From</th></tr>$trs</table></div>"""
 
     layout("modlypass admin",
       s"""<h1>modlypass admin</h1>$summary
          |<h2>Workers</h2>${if workerCards.isEmpty then "" else workerCards}
          |<h2>Your Slurm jobs</h2>$queue
-         |<h2>Latest log lines</h2>$log
+         |<h2>Latest requests and events</h2>$log
          |<form method="post" action="${AdminAuth.CookiePath}/logout"><p class="muted">Logged in as ${escape(v.user)} ·
          |reloads every 30 s · <button type="submit">Log out</button></p></form>""".stripMargin,
       refreshSeconds = Some(30))

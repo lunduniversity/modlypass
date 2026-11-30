@@ -45,6 +45,22 @@ class AdminTest extends munit.FunSuite {
     assert(!p.contains("<script"))
   }
 
+  test("log rows: model requests and events are kept, the rest is left out") {
+    val req = "2026-11-30T20:25:38.696Z POST /modlypass/v1/chat/completions status=200 ttfb=2265ms total=2339ms bytes=1095 " +
+      "model=qwen3-coder:30b stream=true prompt_tokens=1529 completion_tokens=4 from=198.51.100.7 user=bjorn"
+    assertEquals(AdminPage.logRow(req),
+      Some(AdminPage.LogRow("2026-11-30T20:25:38.696Z", "POST /v1/chat/completions", "200", "2265ms", "1529 / 4", "bjorn", "198.51.100.7")))
+    assertEquals(AdminPage.logRow("2026-11-30T20:27:21Z ADMIN login user=teacher from=198.51.100.7").map(_.what), Some("ADMIN login"))
+    assertEquals(AdminPage.logRow("2026-11-30T20:27:21Z ADMIN login failed from=1.2.3.4").map(_.what), Some("ADMIN login failed"))
+    assertEquals(AdminPage.logRow("2026-11-30T18:58:24Z WORKER refused status=401 reason=no_worker_key from=130.0.0.9")
+      .map(r => (r.what, r.status)), Some(("WORKER refused", "401")))
+    for skipped <- List(
+        "2026-11-30T20:06:02Z GET /modlypass/ status=200 ttfb=0ms total=0ms bytes=983 model=- stream=- from=1.2.3.4 user=-",
+        "2026-11-30T20:06:02Z GET /modlypass/admin status=200 ttfb=0ms total=0ms bytes=1510 from=1.2.3.4 user=-",
+        "2026-11-30T20:06:02Z GET /modlypass/health status=200 from=1.2.3.4", "", "garbage") do
+      assertEquals(AdminPage.logRow(skipped), None, skipped)
+  }
+
   // ---------- the whole flow ----------
 
   val http: HttpClient = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build()
@@ -113,8 +129,13 @@ class AdminTest extends munit.FunSuite {
       assert(page.headers().firstValue("Content-Security-Policy").orElse("").contains("default-src 'none'"))
       assertEquals(page.headers().firstValue("Cache-Control").orElse(""), "no-store")
 
+      get(port, "/modlypass/admin", session) // a reload, as the page does every 30 s
       val log = Files.readString(logFile)
       assert(log.contains("ADMIN login user=bjorn") && log.contains("ADMIN login failed"), log)
+      assert(!log.linesIterator.exists(l => l.contains("GET /modlypass/admin status=200") && l.endsWith("user=bjorn")),
+        "a logged-in admin's page views are not logged")
+      assert(log.linesIterator.exists(l => l.contains("GET /modlypass/admin status=200") && l.endsWith("user=-")),
+        "the login form shown to someone not logged in is logged")
       assert(!log.contains(adminKey) && !log.contains("mpa_wrong"), "no key, right or wrong, reaches the log")
 
       val out = postForm(port, "/modlypass/admin/logout", "", session)

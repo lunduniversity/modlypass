@@ -23,7 +23,7 @@ import Server.Exchange
 object Gateway {
 
   /** Development versions are 0.0.x until 0.1.0-alpha; see the Roadmap in PRD.md. */
-  val Version = "0.0.3"
+  val Version = "0.0.4"
   val Prefix = "/modlypass"
   val RelayPrefix = s"$Prefix/v1/"
   val WorkerPath = s"$Prefix/worker"
@@ -298,7 +298,8 @@ object Gateway {
     model: Option[String] = None,
     stream: Option[Boolean] = None,
     usage: Option[(promptTokens: Int, completionTokens: Int)] = None,
-    user: Option[String] = None
+    user: Option[String] = None,
+    quiet: Boolean = false // not logged: the admin page reloading itself
   )
 
   /** Start serving; returns at once with the running server. The port in the settings may be 0
@@ -322,7 +323,10 @@ object Gateway {
       (prefix = RelayPrefix, handler = ex => handle(ex, s)(relay(ex, s, hub, limits))),
       (prefix = AdminAuth.CookiePath, handler = ex => handle(ex, s) {
         val r = admin.handle(ex)
-        Outcome(status = r.status, bytes = r.bytes, firstByteMs = 0L, user = r.user)
+        // A logged-in admin's page views are not logged: the page reloads every 30 s and would
+        // fill the log. Logins, failed logins, logouts and everything else are logged.
+        val pageView = r.user.isDefined && r.status == 200 && (ex.method == "GET" || ex.method == "HEAD")
+        Outcome(status = r.status, bytes = r.bytes, firstByteMs = 0L, user = r.user, quiet = pageView)
       })
     )
     val webSockets: List[Server.WebSocketRoute] = List((path = WorkerPath, accept = up => acceptWorker(up, s, hub)))
@@ -375,6 +379,9 @@ object Gateway {
       catch case e: Exception =>
         try respond(ex, 500, s"""{"error":${jsonString(e.getClass.getSimpleName)}}""") catch case _: Exception => ()
         Outcome(status = 500, bytes = 0L, firstByteMs = -1L)
+    if !result.quiet then logRequest(ex, s, t0, result)
+
+  private def logRequest(ex: Exchange, s: Settings, t0: Long, result: Outcome): Unit =
     val line = logLine(Entry(
       time = Instant.now(),
       method = ex.method,

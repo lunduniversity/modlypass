@@ -42,7 +42,8 @@ final class Admin(s: Gateway.Settings, hub: WorkerHub, startedAt: Instant, log: 
     (status = 303, bytes = 0L)
 
   /** The last lines of the metadata log (metadata only: it never holds content or keys). */
-  private def logTail(lines: Int = 30): List[String] =
+  /** Enough lines that 30 interesting ones usually remain after the page's filter. */
+  private def logTail(lines: Int = 400): List[String] =
     try
       val file = s.logFile
       if !java.nio.file.Files.exists(file) then Nil
