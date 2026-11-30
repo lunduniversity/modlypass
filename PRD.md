@@ -260,6 +260,20 @@ Open questions we investigate with measurements before anything is decided. We a
     * Comment: Dense, so about nine times more work per token than a 3B-active model: likely too slow for a whole class, but perhaps a smart option with few slots.
   * Comment: Also seen: nemotron-3.5-lightning:30b (3B active, 1M context, but about the same SWE-bench score as the baseline), muse-glimmer:30b and ornith:35b (too little information). Too large for an A40: qwen3-coder-next (52 GB) and the larger flagship models.
 
+* Issue: toolCallParsing has
+  * Spec: When the model writes a tool call that the model server cannot parse, the reply stream ends without its closing piece (no finish_reason, no token counts), and the coding agent reports an error such as Pi's "Stream ended without finish_reason" and retries in vain. Investigate how often this happens and how to make it rarer and visible.
+  * Comment: Seen 2026-11-30 with qwen3-coder:30b in Pi through the worker path: every attempt to rewrite a whole file failed, while short tool calls worked. Ollama 0.32.14 logged "qwen tool call parsing failed ... element parameter closed by function" at the same moments and still answered 200; the gateway passed the stream on unchanged and logged it without token counts. So the model loses its XML-like tool-call format in long outputs, and this Ollama ends the stream instead of returning the text.
+  * Idea: newerOllama has
+    * Spec: A newer Ollama with a more forgiving tool-call parser for qwen3-coder (requested from the HPC centre on 2026-11-30, together with inkling2Mini's need).
+  * Idea: otherToolFormat has
+    * Spec: Models with another tool-call format (qwen3.6, inkling-2-mini) may fail less; record tool-call failures per model in Test: modelComparison.
+  * Idea: vllmParsers has
+    * Spec: vLLM has its own tool-call parsers for these models (Feature: vllmTrial).
+  * Idea: markCutStreams has
+    * Spec: The gateway notices a stream that ends without a closing piece and marks it in the metadata log (for example end=cut); the admin page counts such model errors in the last hour, so the teacher sees them when a class hits them.
+
+* Issue: toolCallParsing relatesTo Issue: smarterModel
+
 ## Releases
 
 * Release: iteration0 has
