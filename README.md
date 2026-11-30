@@ -214,6 +214,7 @@ Settings live in `~/.config/modlypass/settings.conf` (`KEY=value` lines), shared
 ACCOUNTNAME=<slurm-account>   # worker/start-interactive.sh (see: projinfo)
 PARTITION=gpua40              # optional, default gpua40
 PORT=8099                     # gateway port (default 8099)
+GATEWAY_SSH=<ssh-host>        # your machine: client/tunnel.sh opens the tunnel to this host
 BACKEND=http://127.0.0.1:11500  # gateway backend: the local end of the tunnel to the worker
 # From iteration 2: the worker connects out instead of the tunnel
 GATEWAY_URL=wss://<gateway-host>/modlypass/worker  # worker: where to connect (unset = tunnel mode)
@@ -232,6 +233,15 @@ With `GATEWAY_URL` set, the worker connects out and no tunnel is needed: start i
 with `worker/start-interactive.sh`, or as a batch job that runs for `TIME` (default 8 hours)
 with `worker/submit.sh`; its output goes to `~/.local/state/modlypass/worker-<jobid>.log`. Two
 minutes before the time limit the worker closes its connection normally.
+
+Environment variables override the settings file, so another partition for one run needs no
+edit: `PARTITION=gpua100i worker/start-interactive.sh` (at LUNARC COSMOS: `gpua40` is A40 48 GB,
+`gpua100i` is A100 40 GB). Both scripts print `sinfo` first; if the job waits, Ctrl-C and pick a
+partition with idle nodes (`squeue -j <jobid> --start` shows when a waiting job should start).
+
+Until the gateway is reachable over HTTPS, coding agents on your machine reach it through an SSH
+tunnel: `client/tunnel.sh <gateway-host>` (or `GATEWAY_SSH=<ssh-host>` in the settings file),
+then use `http://localhost:8099/modlypass/v1` as the OpenAI base URL.
 
 Steps (the HPC side as at LUNARC COSMOS):
 

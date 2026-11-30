@@ -10,7 +10,11 @@
 #   PARTITION=gpua40             optional
 #   TIME=2:00:00                 optional
 #   OLLAMA_MODULE=ollama/0.32.14 optional
-# Environment variables with the same names override the file.
+# Environment variables with the same names override the file, e.g. for one run:
+#   PARTITION=gpua100i worker/start-interactive.sh    (A100 40 GB, LUNARC COSMOS)
+#   PARTITION=gpua40 worker/start-interactive.sh      (A40 48 GB, LUNARC COSMOS)
+# The script prints sinfo first; if the job waits, Ctrl-C and try a partition with idle nodes.
+# `squeue -j <jobid> --start` shows when Slurm expects to start a waiting job.
 #
 # Deliberately thin: `module load` is a shell function and must run in a login shell on the node;
 # all checks and logic live in the Scala worker.

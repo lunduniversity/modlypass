@@ -12,7 +12,8 @@
 #   OLLAMA_MODULE=ollama/<version> optional
 #   GATEWAY_URL=wss://<gateway-host>/modlypass/worker   required here; read by the worker
 #   WORKER_KEY_FILE=...            optional; the worker's default is ~/.config/modlypass/worker-key
-# Environment variables with the same names override the file.
+# Environment variables with the same names override the file, e.g. for one run:
+#   PARTITION=gpua100i TIME=4:00:00 worker/submit.sh  (A100 40 GB for 4 hours, LUNARC COSMOS)
 #
 # Two minutes before the time limit Slurm sends SIGTERM; the worker then closes its connection
 # normally (close code 1000) so the gateway stops sending it requests at once.
