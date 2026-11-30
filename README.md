@@ -237,7 +237,8 @@ minutes before the time limit the worker closes its connection normally.
 Environment variables override the settings file, so another partition for one run needs no
 edit: `PARTITION=gpua100i worker/start-interactive.sh` (at LUNARC COSMOS: `gpua40` is A40 48 GB,
 `gpua100i` is A100 40 GB). Both scripts print `sinfo` first; if the job waits, Ctrl-C and pick a
-partition with idle nodes (`squeue -j <jobid> --start` shows when a waiting job should start).
+partition with idle nodes. `worker/show-queue.sh` lists your jobs and, for waiting ones, when
+Slurm expects to start them.
 
 Until the gateway is reachable over HTTPS, coding agents on your machine reach it through an SSH
 tunnel: `client/tunnel.sh <gateway-host>` (or `GATEWAY_SSH=<ssh-host>` in the settings file),
