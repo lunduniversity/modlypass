@@ -288,6 +288,24 @@ with about 25 students in study period 3 (January to March 2027). The backend is
 at [LUNARC](https://www.lunarc.lu.se/), part of [NAISS](https://www.naiss.se/), through the NAISS
 project ICCIS (Interactive Code Generation for Students at LTH).
 
+## Running the gateway as a service
+
+For production the gateway runs as a systemd service under an unprivileged system user `srv` (no
+login, no password, no sudo), sandboxed: no access to `/home`, a read-only system, writes only to
+`/var/lib/modlypass`, memory capped, restarted on failure, started at boot. The files are in
+[`deploy/`](deploy/):
+
+| script | does |
+|---|---|
+| `deploy/setup-service.sh` | one-time, idempotent: JDK 25 package, user `srv`, state directory; copies `settings.conf`, the key store and the log from `~/.config/modlypass/` and `~/.local/state/modlypass/` |
+| `deploy/deploy.sh` | builds one jar, installs it to `/srv/modlypass` (root-owned), installs `modlypass.service`, restarts |
+| `deploy/keys.sh` | key admin against the service's store: `deploy/keys.sh api-key new NAME`, `list`, `revoke NAME` |
+
+The service uses `/var/lib/modlypass` as its home directory, so its files are
+`/var/lib/modlypass/.config/modlypass/{settings.conf,keys}` and
+`/var/lib/modlypass/.local/state/modlypass/gateway.log` (read them with `sudo`). Status:
+`systemctl status modlypass`; log of the service itself: `journalctl -u modlypass -f`.
+
 ## Roadmap
 
 The iterations and their features are in [`PRD.md`](PRD.md); this is the short version.

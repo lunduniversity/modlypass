@@ -1,0 +1,39 @@
+# The modlypass gateway as a systemd system service, run by an unprivileged system user (srv: no login, no
+# password, no sudo). Installed by deploy/deploy.sh to /etc/systemd/system/modlypass.service.
+# Code: /srv/modlypass/gateway.jar (root-owned, read-only). State: /var/lib/modlypass (srv only, mode 700), used as
+# the gateway's home directory, so its usual paths apply inside it:
+#   .config/modlypass/settings.conf   .config/modlypass/keys   .local/state/modlypass/gateway.log
+# Key admin: deploy/keys.sh (runs the same jar as srv).
+[Unit]
+Description=modlypass gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=srv
+Group=srv
+StateDirectory=modlypass
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/modlypass
+Environment=HOME=/var/lib/modlypass
+ExecStart=/usr/lib/jvm/java-25-openjdk-amd64/bin/java -Xmx512m -Duser.home=/var/lib/modlypass \
+  --sun-misc-unsafe-memory-access=allow -Dorg.eclipse.jetty.LEVEL=WARN -jar /srv/modlypass/gateway.jar
+Restart=on-failure
+RestartSec=10
+# Heavy desktop work on the same host must not starve it, and it must not eat the host.
+MemoryMax=1G
+Nice=5
+# Sandbox: no /home, read-only system, only its own state directory is writable.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target
