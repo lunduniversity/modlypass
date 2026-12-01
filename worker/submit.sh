@@ -9,7 +9,7 @@
 #   ACCOUNTNAME=<account>          Slurm account (see: projinfo), required
 #   PARTITION=gpua40               optional
 #   TIME=8:00:00                   optional, default 8 hours
-#   OLLAMA_MODULE=ollama/<version> optional
+#   OLLAMA_MODULE=ollama/<version> optional, default ollama/0.40.19
 #   GATEWAY_URL=wss://<gateway-host>/modlypass/worker   required here; read by the worker
 #   WORKER_KEY_FILE=...            optional; the worker's default is ~/.config/modlypass/worker-key
 # Environment variables with the same names override the file, e.g. for one run:
@@ -35,7 +35,7 @@ setting() {
 account="${ACCOUNTNAME:-$(setting ACCOUNTNAME)}"
 partition="${PARTITION:-$(setting PARTITION)}"; partition="${partition:-gpua40}"
 time="${TIME:-$(setting TIME)}"; time="${time:-8:00:00}"
-module="${OLLAMA_MODULE:-$(setting OLLAMA_MODULE)}"; module="${module:-ollama/0.32.14}"
+module="${OLLAMA_MODULE:-$(setting OLLAMA_MODULE)}"; module="${module:-ollama/0.40.19}"
 gateway="${GATEWAY_URL:-$(setting GATEWAY_URL)}"
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 logdir="${XDG_STATE_HOME:-$HOME/.local/state}/modlypass"

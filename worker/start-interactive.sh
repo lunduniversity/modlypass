@@ -9,7 +9,7 @@
 #   ACCOUNTNAME=lu2026-x-yy      Slurm account (see: projinfo), required
 #   PARTITION=gpua40             optional
 #   TIME=2:00:00                 optional
-#   OLLAMA_MODULE=ollama/0.32.14 optional
+#   OLLAMA_MODULE=ollama/0.40.19 optional (default; ollama/0.32.14 is the older one)
 # Environment variables with the same names override the file, e.g. for one run:
 #   PARTITION=gpua100i worker/start-interactive.sh    (A100 40 GB, LUNARC COSMOS)
 #   PARTITION=gpua40 worker/start-interactive.sh      (A40 48 GB, LUNARC COSMOS)
@@ -31,7 +31,7 @@ setting() {
 account="${ACCOUNTNAME:-$(setting ACCOUNTNAME)}"
 partition="${PARTITION:-$(setting PARTITION)}"; partition="${partition:-gpua40}"
 time="${TIME:-$(setting TIME)}"; time="${time:-2:00:00}"
-module="${OLLAMA_MODULE:-$(setting OLLAMA_MODULE)}"; module="${module:-ollama/0.32.14}"
+module="${OLLAMA_MODULE:-$(setting OLLAMA_MODULE)}"; module="${module:-ollama/0.40.19}"
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 
 if [[ -z "$account" ]]; then

@@ -16,11 +16,13 @@ Background: [../README.md](../README.md), protocol: [../PROTOCOL.md](../PROTOCOL
 cd ~/modlypass
 worker/submit.sh                       # batch job, partition from settings.conf
 PARTITION=gpua100i worker/submit.sh    # another partition for this run only
+OLLAMA_MODULE=ollama/0.32.14 worker/submit.sh   # another Ollama (default 0.40.19; module spider ollama)
 worker/show-queue.sh                   # PENDING (with expected start) or RUNNING
 worker/log.sh                          # follow the last job's log; Ctrl-C leaves the job running
 ```
 
-Ready when the log says `connected to the gateway as w1`. A job runs for `TIME` (default 8 h);
+Ready when the log says `connected to the gateway as w1`. With Ollama 0.40.19 the warm-up takes
+about 45 s the first time (one-time start-up cost); later requests are fast. A job runs for `TIME` (default 8 h);
 the worker stops by itself 2 minutes before the end. For debugging in this terminal:
 `worker/start-interactive.sh` (Ctrl-C stops it).
 
