@@ -636,6 +636,12 @@ Open questions we investigate with measurements before anything is decided. We a
 * Feature: adminActions has
   * Spec: Actions from the admin page: take a worker out of rotation (it finishes its replies, then gets no new requests), revoke a key, empty the queue. Each action needs a fresh form token against forged requests and is logged.
   * Comment: After adminPage has proven itself in read-only form.
+  * Idea: workerControl has
+    * Spec: Two more actions on a connected worker, sent over its existing link: stop its job (the worker closes with 1000 and exits, so the Slurm job ends), and switch its model (the worker restarts the model server with another model, warms it up and says hello again with the new model). Each is a new message from the gateway to the worker, so it needs protocol version 3 (PROTOCOL.md rule 3); older workers do not get the buttons.
+    * Why: Today stopping a job or changing model needs a terminal at the HPC centre; the teacher should be able to do it from the phone during a lab.
+  * Idea: startFromAdmin has
+    * Spec: Start a worker job from the admin page when none runs. Constraint: the gateway never holds a login at the HPC centre (logins there also need two factors). Possible way: a small timer job at the HPC centre (Slurm scrontab) asks the gateway every few minutes, over an outgoing HTTPS request with the worker key, whether a job is wanted and with which model and partition, and submits it if so. The admin page only sets the wish.
+    * Comment: Ask the HPC centre whether such a polling scrontab entry is acceptable (meeting 2026-12-14). The same mechanism could start jobs at lab hours by a schedule.
 
 * Feature: workerStatus helps Goal: lowOperatingEffort
 * Feature: adminPage helps Goal: lowOperatingEffort
