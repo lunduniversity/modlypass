@@ -536,6 +536,12 @@ Open questions we investigate with measurements before anything is decided. We a
 * Feature: httpsExposure has
   * Spec: The gateway is reachable over HTTPS through the department's nginx, with buffering off and long read timeouts so streaming works, for both coding agents and workers (WebSocket).
   * Comment: Planned mapping: its own host name to the gateway's port with the path unchanged, so public and tunnel URLs differ only in the host. The gateway listens on all interfaces with BIND 0.0.0.0 (the relay stays loopback-only), and redirects / to the info page. Requested 2026-11-28.
+  * Comment: Done 2026-12-01 for both. Workers connect with wss:// through the reverse proxy (WebSocket upgrade passed without changes to the proxy; the gateway's pings every 20 s keep the connection under the proxy's idle timeout); plain workers are off and the gateway port is reachable only from the proxy. Checked end to end on an A40: a coding agent at home over HTTPS with its own API key, no tunnel, to the gateway, over wss to the worker, and back; and a gateway restart, after which the worker reconnected within 2 s.
+
+* Feature: serviceSandbox has
+  * Spec: In production the gateway runs as a systemd service under an unprivileged system user (no login, no password, no sudo), with no access to home directories, a read-only system, write access only to its own state directory, a memory cap, restart on failure and start at boot. Its code is owned by root. Key admin runs as that user against the service's key store.
+  * Why: A hole in the gateway must not give the teacher's account or the other services on the gateway host.
+  * Comment: Implemented 2026-12-01 in deploy/ (modlypass.service, setup-service.sh, deploy.sh, keys.sh); README section "Running the gateway as a service".
 
 * Feature: jobScript has
   * Spec: A thin script that submits the worker as a batch job with sbatch, using the same settings file as the interactive start (account, partition, time, one GPU, 8 cores), plus the gateway URL and the worker key file. Output goes to a log file per job. Slurm signals the job two minutes before its time limit; the worker then closes its connection with close code 1000 (normal close at the end of a job, PROTOCOL.md) and the gateway stops sending it requests. The interactive start stays for debugging.
