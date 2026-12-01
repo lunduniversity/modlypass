@@ -239,13 +239,18 @@ Environment variables override the settings file, so another partition for one r
 edit: `PARTITION=gpua100i worker/start-interactive.sh` (at LUNARC COSMOS: `gpua40` is A40 48 GB,
 `gpua100i` is A100 40 GB). Both scripts print `sinfo` first; if the job waits, Ctrl-C and pick a
 partition with idle nodes. `worker/show-queue.sh` lists your jobs and, for waiting ones, when
-Slurm expects to start them.
+Slurm expects to start them. `worker/submit.sh` remembers the job id, so `worker/log.sh` follows
+that job's log and `worker/stop.sh` stops it cleanly (both also take a job id).
 
 **API keys for users:** `scala run gateway -- api-key new <name>` (one per student), `api-key
-list`, `api-key revoke <name>`. With the gateway behind a reverse proxy (`TRUSTED_PROXY` set to
+list`, `api-key revoke <name>`; when the gateway runs as a service, `deploy/keys.sh api-key new
+<name>` etc. instead (it works on the service's key store). With the gateway behind a reverse proxy (`TRUSTED_PROXY` set to
 its address, the proxy sending `X-Forwarded-For` and `X-Forwarded-Proto`), a user sets
 `https://<public-host>/modlypass/v1` as the OpenAI base URL and the key as the API key (in
-OpenCode `options.apiKey`, in Pi the provider's `apiKey`). The metadata log names the key
+OpenCode `options.apiKey`, in Pi the provider's `apiKey`). Better than pasting the key into the
+configuration: keep it in a file only you can read and let the agent read it, in OpenCode
+`"apiKey": "{file:/home/<you>/.config/modlypass/api-key}"` (full path: `~` is not expanded; read
+at start), in Pi `"apiKey": "!cat /home/<you>/.config/modlypass/api-key"` (run per request). The metadata log names the key
 (`user=<name>`), never the key itself.
 
 **Admin page:** `https://<public-host>/modlypass/admin` (or `http://localhost:8099/modlypass/admin`

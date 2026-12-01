@@ -18,6 +18,8 @@
 # Two minutes before the time limit Slurm sends SIGTERM; the worker then closes its connection
 # normally (close code 1000) so the gateway stops sending it requests at once.
 # Output: ~/.local/state/modlypass/worker-<jobid>.log
+# The job id is also written to ~/.local/state/modlypass/last-jobid, which worker/log.sh and
+# worker/stop.sh use when given no job id.
 #
 # Deliberately thin, like start-interactive.sh: all checks and logic live in the Scala worker.
 set -euo pipefail
@@ -54,6 +56,10 @@ sinfo -p "gpua40,gpua100,gpua100i,$partition" || true
 echo "[submit] account=$account partition=$partition time=$time module=$module gateway=$gateway"
 # One task with 8 cores (--ntasks-per-node=8 would start 8 copies of the worker). The worker runs
 # as a job step (srun), so that --signal reaches it, not only the batch shell.
-exec sbatch -A "$account" -p "$partition" --gres=gpu:1 -N 1 -n 1 --cpus-per-task=8 -t "$time" \
+jobid="$(sbatch --parsable -A "$account" -p "$partition" --gres=gpu:1 -N 1 -n 1 --cpus-per-task=8 -t "$time" \
   -J modlypass-worker --output="$logdir/worker-%j.log" --signal=TERM@120 \
-  "$repo/worker/job.sbatch" "$module" "$repo" --gateway "$gateway" "$@"
+  "$repo/worker/job.sbatch" "$module" "$repo" --gateway "$gateway" "$@")"
+jobid="${jobid%%;*}"   # --parsable prints "id" or "id;cluster"
+echo "$jobid" > "$logdir/last-jobid"
+echo "Submitted batch job $jobid"
+echo "[submit] follow it: worker/log.sh   stop it: worker/stop.sh   queue: worker/show-queue.sh"
