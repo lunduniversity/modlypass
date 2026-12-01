@@ -20,6 +20,8 @@ ExecStart=/usr/lib/jvm/java-25-openjdk-amd64/bin/java -Xmx512m -Duser.home=/var/
   --sun-misc-unsafe-memory-access=allow -Dorg.eclipse.jetty.LEVEL=WARN -jar /srv/modlypass/gateway.jar
 Restart=on-failure
 RestartSec=10
+# The JVM exits with 143 on SIGTERM (systemctl stop/restart): a clean stop, not a failure.
+SuccessExitStatus=143
 # Heavy desktop work on the same host must not starve it, and it must not eat the host.
 MemoryMax=1G
 Nice=5
