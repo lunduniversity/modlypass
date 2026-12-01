@@ -337,6 +337,7 @@ Open questions we investigate with measurements before anything is decided. We a
   * Feature: ollamaTuning
   * Feature: workerStatus
   * Feature: adminPage
+  * Feature: keyOnLoopback
   * Test: twoClientsConcurrently
   * Test: parallelSlots
   * Test: modelComparison
@@ -607,6 +608,11 @@ Open questions we investigate with measurements before anything is decided. We a
   * Spec: Every request must carry a valid key in the Authorization header. Only a hash of each key is stored. A key can be revoked.
   * Comment: Uses the keyStore of iteration 2 with the kind API key; a worker key is never accepted for API requests, nor an API key for the worker connection.
   * Comment: Implemented 2026-11-30. Through the trusted reverse proxy a request must have come in over HTTPS (X-Forwarded-Proto) and carry a valid API key (401 otherwise); plain HTTP from the network gets 403, so keys never travel unencrypted. On loopback (the teacher's SSH tunnel) no key is needed, but a text that looks like a key is checked, so a wrong key shows at once. The metadata log records the key's name (user=...) and the real client address. The rule is pure, Access.checkApiOrigin in safe mode.
+
+* Feature: keyOnLoopback has
+  * Spec: Require a valid API key also for requests on the gateway host's loopback, so that every model request is tied to a key name. The info page, health check and admin login are unchanged.
+  * Why: Without it, any program or user on the gateway host can use the model without a key, unseen in the per-key log, and outside per-key limits and the fair queue.
+  * Comment: Optional for iteration 3, after consideration (2026-12-01): a small change (drop the loopback exemption in Access.checkApiOrigin), but not a big risk while the gateway host has a single user and its other services are sandboxed. It matters once perKeyConcurrency and fairQueue exist, since a keyless route would bypass them. Cost: local clients and the SSH-tunnel route need a key file too.
 
 * Feature: adminKeyCommand has
   * Spec: An admin command creates, lists and revokes keys, one per user.
