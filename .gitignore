@@ -6,3 +6,5 @@ target/
 .bloop/
 .idea/
 .vscode/
+# tmux -v debug logs: may hold terminal output, including keys
+tmux-*.log
