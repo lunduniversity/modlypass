@@ -345,6 +345,7 @@ Open questions we investigate with measurements before anything is decided. We a
 * Release: coursePilot has
   * Gist: Ready for about 25 students in study period 3 (January to March 2027).
   * Feature: gpuSecondBudgets
+  * Feature: keyTiers
   * Feature: meEndpoint
   * Feature: offlineMessage
   * Feature: studentMessages
@@ -689,6 +690,11 @@ Open questions we investigate with measurements before anything is decided. We a
 * Feature: gpuSecondBudgets has
   * Spec: Each user has a budget in GPU-seconds per period. When it is used up, requests are refused with a clear message. The admin can top up a budget.
 
+* Feature: keyTiers has
+  * Spec: Each API key has a tier, set when the key is created (for example student, ta, teacher; default student). Each tier has a weight in the fair queue (a teacher key gets, say, three turns for every turn of a student key) and a factor on the GPU-second budget. Weights and factors are settings. A weight never shuts a key out: every key still gets its turn. The tier is shown on the admin page and in the metadata log.
+  * Why: Teachers and teaching assistants need quick answers during labs and demos, and some work needs a larger budget, without taking the service away from the students.
+  * Comment: Weighted rather than strict priority, so a busy teacher key cannot starve the students; easy to explain to the class.
+
 * Feature: meEndpoint has
   * Spec: GET /me shows a user their own usage and remaining budget.
 
@@ -714,6 +720,10 @@ Open questions we investigate with measurements before anything is decided. We a
   * Comment: Sources: the Scala CLI documentation (scala-cli.virtuslab.org) and the Scala 3 book on main methods. Try it in modelComparison, with and without the skill.
 
 * Feature: gpuSecondBudgets requires Feature: perKeyUsage
+* Feature: keyTiers requires
+  * Feature: fairQueue
+  * Feature: gpuSecondBudgets
+* Feature: keyTiers helps Goal: fairSharing
 * Feature: studentMessages requires Feature: adminKeyCommand
 * Feature: stickyRouting requires
   * Feature: multiBackend
