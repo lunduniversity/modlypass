@@ -275,6 +275,17 @@ Open questions we investigate with measurements before anything is decided. We a
 
 * Issue: toolCallParsing relatesTo Issue: smarterModel
 
+* Issue: noWorkerError has
+  * Spec: When no worker is connected, the gateway relays the request to the fallback backend URL (the teacher's old SSH tunnel), nothing listens there, and the student gets 500 with only the text "ConnectException", which says nothing about what is wrong or what to do. Investigate what a student should see when no model is running, and whether the fallback backend should stay.
+  * Why: The worker runs as a batch job and is not always up (it may wait hours in the queue), so this is a normal situation for students, not a rare fault.
+  * Comment: Seen 2026-12-13 in OpenCode on the demo laptop while the worker job waited in the queue: the model was listed, then "ConnectException: null". The health page said 0 workers.
+  * Idea: noModelMessage has
+    * Spec: With no worker connected and no reachable fallback backend, answer 503 with a plain message such as "no model is running right now; try again later", which coding agents show to the user.
+  * Idea: dropTunnelFallback has
+    * Spec: Use the fallback backend URL only when it is set explicitly (development with an SSH tunnel), not by default in production.
+  * Idea: workerUpHint has
+    * Spec: The message (or the info page) says when a worker is expected, for example the queue's estimated start, once the gateway knows it (relates to Idea: startFromAdmin).
+
 ## Releases
 
 * Release: iteration0 has
