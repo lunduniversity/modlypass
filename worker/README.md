@@ -12,6 +12,21 @@ Background: [../README.md](../README.md), protocol: [../PROTOCOL.md](../PROTOCOL
 
 ## Start
 
+The short way, from anywhere after login (link it once:
+`ln -s ~/modlypass/worker/start.sh ~/start-worker.sh`):
+
+```
+~/start-worker.sh                      # submit a worker and follow its log (Ctrl-C leaves it running)
+~/start-worker.sh --until 15:00        # TIME so that a job starting now serves until 15:00 today
+```
+
+It never submits a second worker: if one is already queued or running, it shows the queue and
+follows that job's log. Other options go on to the worker, e.g. `--model qwen3-coder:30b`.
+Submitting early does not guarantee a GPU at a given time; only a reservation does. Check the
+expected start with `worker/show-queue.sh`.
+
+The separate steps:
+
 ```
 cd ~/modlypass
 worker/submit.sh                       # batch job, partition from settings.conf
