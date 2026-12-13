@@ -286,6 +286,20 @@ Open questions we investigate with measurements before anything is decided. We a
   * Idea: workerUpHint has
     * Spec: The message (or the info page) says when a worker is expected, for example the queue's estimated start, once the gateway knows it (relates to Idea: startFromAdmin).
 
+* Issue: workerOutsideHpc has
+  * Spec: Investigate whether a worker can also run on a machine outside the HPC centre, for example the teacher's laptop with a 6 GB GPU and Ollama, connecting out over wss like a worker in a batch job. Even if slow, it could serve demos when no GPU job is running.
+  * Why: Shows that the gateway is not tied to one HPC centre, and gives a fallback for demos.
+  * Comment: Noted 2026-12-13, not before the 0.1.0-alpha demo (that demo is about HPC for students). The worker has nothing HPC-specific apart from the Slurm scripts, so the existing worker can probably run there as is.
+  * Idea: perKeyNetworks has
+    * Spec: Today workers are accepted only from the HPC centre's networks. Allow a named worker key to connect from other addresses (a home connection has a changing address), as an explicit setting per key, and describe it in the security model.
+  * Idea: modelRouting has
+    * Spec: The worker announces its model in hello; the gateway sends each request only to a worker that serves the requested model and lists only available models, so a request for a large model never lands on a small one. Useful also for two models at the HPC centre (Issue: smarterModel) and for vLLM.
+  * Idea: smallGpuMeasure has
+    * Spec: Measure on a 6 GB GPU: which small coding model (about 4 to 8B at 4-bit) handles tool calls in OpenCode and Pi, and how a 3B-active mixture-of-experts model (qwen3-coder:30b, qwen4:35b-a3b) performs with most of it offloaded to the CPU.
+    * Comment: Expected: small models manage short tasks but tool calls are unreliable; offloaded models give a few tokens per second and slow prompt processing, too slow for agent turns with long context.
+
+* Issue: workerOutsideHpc relatesTo Issue: smarterModel
+
 ## Releases
 
 * Release: iteration0 has
