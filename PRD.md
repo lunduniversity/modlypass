@@ -286,6 +286,15 @@ Open questions we investigate with measurements before anything is decided. We a
   * Idea: workerUpHint has
     * Spec: The message (or the info page) says when a worker is expected, for example the queue's estimated start, once the gateway knows it (relates to Idea: startFromAdmin).
 
+* Issue: stopGuessesJob has
+  * Spec: worker/stop.sh with no argument cancels the job last submitted by worker/submit.sh. When a job for later has been submitted after the running one (for example tomorrow's worker held to a start time), stop.sh with no argument cancels the waiting job, not the running one. Investigate how stop.sh should choose when more than one worker job is in the queue.
+  * Why: Stopping tonight's worker must not silently cancel tomorrow's, which then has to be submitted again and starts queueing late.
+  * Comment: Noticed 2026-12-13 before stopping an evening worker while the next morning's job waited with Reason=BeginTime; avoided by giving the job id explicitly.
+  * Idea: refuseWhenSeveral has
+    * Spec: With no argument and more than one worker job in the queue, stop.sh cancels nothing, lists the jobs with state and start time (as show-queue.sh) and asks for a job id.
+  * Idea: stopRunningOnly has
+    * Spec: With no argument, stop.sh picks the one running worker job and never a pending one; a pending job is cancelled only by its id.
+
 * Issue: workerOutsideHpc has
   * Spec: Investigate whether a worker can also run on a machine outside the HPC centre, for example the teacher's laptop with a 6 GB GPU and Ollama, connecting out over wss like a worker in a batch job. Even if slow, it could serve demos when no GPU job is running.
   * Why: Shows that the gateway is not tied to one HPC centre, and gives a fallback for demos.
