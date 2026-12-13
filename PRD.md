@@ -300,6 +300,28 @@ Open questions we investigate with measurements before anything is decided. We a
 
 * Issue: workerOutsideHpc relatesTo Issue: smarterModel
 
+* Issue: keyHandout has
+  * Spec: Investigate how API keys reach the students. Current plan: printed slips handed to each student in a lecture, keys named by slip number (s01, s02, ...) rather than by student; any list of who got which slip is kept by the teacher on paper only, never in a repo or a file, and deleted after the course. Extra slips for students who miss the lecture; keys never handed out are revoked.
+  * Why: No digital copy of a key in mail or a learning platform, and the usage log names only slip numbers.
+  * Comment: A paper list of names and slip numbers is still personal data under GDPR (a structured manual filing system), so keep it minimal, inform the students, and delete it after the course.
+  * Idea: groupedKeyInput has
+    * Spec: Print the key in groups of 4 to 5 characters in a font where 0/O and l/1 are easy to tell apart; the client setup removes spaces, and may show the input while typing from a slip.
+    * Why: A 47-character key typed blind from paper gives typos that only show as a 401.
+  * Idea: keyBatch has
+    * Spec: The key tool creates N API keys named s01..sN in one run and writes them to a file for printing; print on a printer the teacher controls, then delete the file.
+  * Idea: shorterStudentKeys has
+    * Spec: Student API keys of 80 random bits written as 16 characters in Crockford base32 (digits and capitals without I, L, O, U; case-insensitive; O read as 0, I and L as 1), printed in four groups of four, for example mpk_7K3D-9QXA-M2FH-4RTW. Optionally a Crockford check character, so the client setup can say which group is mistyped before any request. Worker and admin keys keep the current format.
+    * Why: About a third of today's 43 characters to type, with no mixed case and no look-alike characters. 80 bits is enough even if the stored hashes leak (offline guessing at billions per second would take far longer than the course), and online guessing is stopped by Feature: failBan. Keys live only for the course and are revoked afterwards.
+
+* Issue: keyHandout relatesTo Feature: apiKeys
+
+* Feature: failBan has
+  * Spec: The gateway counts failed key checks (401) per client address. After too many in a short time (for example 10 in 10 minutes) the address is banned for a while (for example 1 hour, doubling for repeat offenders), answered with 429 without checking any key. Bans and their end times are logged; the admin page lists them and an admin can lift one. The rule is a pure function with unit tests, like the other access rules.
+  * Why: Makes online guessing of keys useless and keeps scanners off the queue, so shorter student keys (Idea: shorterStudentKeys) stay safe.
+  * Comment: Students behind one NAT share an address, so thresholds must tolerate a few typos from several students at once; a correct key from that address does not reset other addresses' counts. Could also be done outside the gateway with fail2ban on the gateway host reading the usage log.
+
+* Feature: failBan requires Feature: apiKeys
+
 ## Releases
 
 * Release: iteration0 has
