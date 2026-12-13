@@ -322,6 +322,22 @@ Open questions we investigate with measurements before anything is decided. We a
 
 * Feature: failBan requires Feature: apiKeys
 
+* Issue: misuse has
+  * Spec: Investigate how to discourage and handle unethical use of the model by a student, for example help with attacking systems or writing malware. The gateway does not log prompts, so content cannot be inspected; only metadata (key name, times, tokens, request counts) is seen.
+  * Why: The service runs on HPC centre resources under their acceptable-use rules, and the teacher is responsible for the students' indirect use.
+  * Comment: The risk is limited: the model is an open model anyone can download and run without restrictions, so the service adds free GPU time, not new capability; and the model runs without tools on the GPU node, so anything it suggests runs on the student's own machine. No content filtering (a model reading prompts) is planned: it would break the promise not to read prompts.
+  * Idea: usageRules has
+    * Spec: Short rules of use on the key slip and in the student setup repo's README, accepted when the key is received: course work only, key is personal, no attempts to attack or misuse systems, what is logged, and that breaking the rules revokes the key and may be reported under the university's rules; refer to the HPC centre's acceptable-use rules.
+  * Idea: revokeAsSanction has
+    * Spec: Revoking the key at once is the sanction, with the reason noted outside any repo.
+  * Idea: usageAlerts has
+    * Spec: The admin page flags unusual use per key from metadata only, for example far more requests or tokens than others, or steady use around the clock (a script or a shared key).
+  * Idea: normativeSystemNote has
+    * Spec: The gateway adds a short system message to each request stating that the service is for course work and must not be used to attack systems. Normative only, easy to bypass; adopt only if tests show it does not hurt the coding agents' tool calls or cost too much context.
+
+* Issue: misuse relatesTo Feature: apiKeys
+* Issue: misuse relatesTo Issue: toolCallParsing
+
 ## Releases
 
 * Release: iteration0 has
