@@ -236,6 +236,21 @@ Open questions we investigate with measurements before anything is decided. We a
   * Idea: vllmPool has
     * Spec: If vLLM becomes available: one memory pool for all requests, where each request takes only what its tokens use, so a high maximum per request and many short conversations can share the GPU.
 
+* Issue: vllmIntegration has
+  * Spec: Investigate what it takes to run the worker with vLLM instead of Ollama (Feature: vllmTrial), once the HPC centre has vLLM (promised, not yet available).
+  * Comment: Sketch 2026-12-14. The gateway relays /v1/* unchanged and vLLM serves the same /v1/chat/completions and /v1/models, so protocol, gateway and client settings stay almost as they are. The Ollama-specific parts are all in the worker: starting ollama serve with OLLAMA_* settings, the model check (/api/tags), the GPU check (/api/ps), the start wait (/api/version), the preload (/api/generate with keep_alive), and the Ollama module in the job scripts.
+  * Idea: engineOption has
+    * Spec: A worker option --engine ollama|vllm. For vLLM: start vllm serve with the model, bound to 127.0.0.1, a random --api-key that the worker sends on each request, --max-model-len and --gpu-memory-utilization; health via /health and /v1/models; no preload, since vLLM loads the model at start. The job scripts load a vLLM module (or the official image via Apptainer).
+  * Idea: vllmToolParser has
+    * Spec: Start vLLM with --enable-auto-tool-choice --tool-call-parser qwen3_coder and test file edits first, since edits fail with Ollama (Issue: toolCallParsing, Idea: vllmParsers).
+  * Idea: vllmModelFormat has
+    * Spec: vLLM uses Hugging Face weights, not Ollama's GGUF; in 16 bits the 30B model is about 60 GB and does not fit a 48 GB A40, so use an FP8 or 4-bit (AWQ or GPTQ) variant. Its name is a Hugging Face id, not qwen3-coder:30b: either change the default model in the client settings and setup, or let the worker announce an alias. Keep the cache (HF_HOME) on project storage and download on a login node, as with Ollama.
+  * Idea: vllmStartTime has
+    * Spec: vLLM takes minutes to start (loading and CUDA graphs): adapt the start timeout and the waiting-for-worker message.
+  * Idea: vllmConcurrency has
+    * Spec: vLLM's gain is many requests at once (continuous batching, Idea: vllmPool). Check how many requests the gateway sends to one worker at a time and tune perKeyConcurrency and fairQueue to it; measure parallel requests and tokens per second against Ollama on the same A40.
+  * Comment: Order: first vllm serve by hand in an interactive job, tested with curl and a coding agent (edits especially); then the engine option in the worker with tests; then the measurements. The --api-key also closes the gap of other jobs on a shared node reaching the model server.
+
 * Idea: ctx256kOneSlot hurts Goal: fairSharing
 * Idea: vllmPool helps Goal: fairSharing
 * Idea: qwen38Dense hurts Goal: fairSharing
@@ -519,7 +534,7 @@ Open questions we investigate with measurements before anything is decided. We a
 
 * Feature: vllmTrial has
   * Spec: vLLM serves the same model on a GPU node, and the relay works against it unchanged.
-  * Comment: Stretch goal, whenever vLLM is available. Needed before the course to judge capacity. A vLLM module has been requested from the HPC centre; the official image via Apptainer is the fallback. On a 48 GB A40 the model must be 4-bit quantized (AWQ or GPTQ); full precision does not fit.
+  * Comment: Stretch goal, whenever vLLM is available. Needed before the course to judge capacity. A vLLM module has been requested from the HPC centre; the official image via Apptainer is the fallback. On a 48 GB A40 the model must be quantized (FP8, or 4-bit AWQ or GPTQ); 16 bits do not fit. What is needed: Issue: vllmIntegration.
 
 * Feature: ollamaTuning has
   * Spec: Worker options for the Ollama settings the context tests vary: number of parallel slots (OLLAMA_NUM_PARALLEL), KV cache type (OLLAMA_KV_CACHE_TYPE, which needs OLLAMA_FLASH_ATTENTION=1), next to the existing --ctx and --model. The worker prints the settings and the GPU memory in use after the warm-up.
