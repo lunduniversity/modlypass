@@ -321,6 +321,10 @@ Open questions we investigate with measurements before anything is decided. We a
   * Idea: smallGpuMeasure has
     * Spec: Measure on a 6 GB GPU: which small coding model (about 4 to 8B at 4-bit) handles tool calls in OpenCode and Pi, and how a 3B-active mixture-of-experts model (qwen3-coder:30b, qwen4:35b-a3b) performs with most of it offloaded to the CPU.
     * Comment: Expected: small models manage short tasks but tool calls are unreliable; offloaded models give a few tokens per second and slow prompt processing, too slow for agent turns with long context.
+  * Idea: cpuOnlyWorker has
+    * Spec: Investigate running qwen4:35b-a3b (3B active parameters) on a machine with no GPU, only a many-core CPU and 64 GB RAM, as a worker. Compare model engines (Ollama, llama.cpp, ik_llama.cpp with its faster CPU kernels for mixture-of-experts models) and quantized GGUF files (for example Q4_K_M, IQ4_XS, smaller if needed); measure tokens per second and prompt processing time at agent-sized contexts (10 to 30 thousand tokens), and whether tool calls still work.
+    * Why: A machine without a GPU is easy to come by; if it gives usable speed it is a fallback when no HPC job runs, and it tests how far the gateway can be from GPUs.
+    * Comment: Noted 2026-12-15 as a TODO, not measured. A 3B-active model is much cheaper per token than its 35B size suggests, but prompt processing on CPU is the expected bottleneck for coding agents.
 
 * Issue: workerOutsideHpc relatesTo Issue: smarterModel
 
