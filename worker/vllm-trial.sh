@@ -58,13 +58,25 @@ probe() {
   local sif; sif="$(find_sif)"
   echo "== image: $sif"; ls -la "$(dirname "$sif")"
   echo "== runscript"; apptainer inspect --runscript "$sif" || true
-  echo "== vllm --version"; apptainer exec "$sif" vllm --version 2>&1 | tail -n 1 || true
-  echo "== Qwen architectures this vLLM knows"
-  apptainer exec "$sif" python3 -c \
-    "from vllm import ModelRegistry; print(sorted(a for a in ModelRegistry.get_supported_archs() if 'Qwen' in a))" 2>&1 | tail -n 1 || true
-  echo "== parsers"
-  apptainer exec "$sif" vllm serve --help=all 2>&1 | grep -iE -A4 -- '--(tool-call|reasoning)-parser' | head -n 40 || true
-  echo "== download tool in image"; apptainer exec "$sif" bash -c 'command -v hf huggingface-cli' || true
+  # Read the installed files instead of importing vllm: importing it pulls in torch and CUDA,
+  # which is very slow on a login node without a GPU. Each container call has a time limit.
+  local t0; t0="$(now)"
+  # shellcheck disable=SC2016  # the script expands inside the container's bash, on purpose
+  timeout 600 apptainer exec "$sif" bash -c '
+    d="$(python3 -c "import importlib.util as u; print(u.find_spec(\"vllm\").submodule_search_locations[0])")"
+    echo "== versions"
+    python3 -c "import importlib.metadata as m; print(*(f\"{p} {m.version(p)}\" for p in (\"vllm\", \"torch\", \"transformers\")), sep=\"\n\")"
+    echo "== Qwen architectures in the model registry"
+    grep -ohE "\"Qwen[0-9A-Za-z_]*For[A-Za-z]*\"" "$d/model_executor/models/registry.py" | sort -u | tr "\n" " "; echo
+    echo "== tool parser files"
+    find "$d" -path "*tool_parser*" -name "*.py" -printf "%f\n" | sort | tr "\n" " "; echo
+    echo "== reasoning parser files"
+    find "$d" -path "*reasoning*" -name "*.py" -printf "%f\n" | sort | tr "\n" " "; echo
+    echo "== parser names mentioning qwen or hermes"
+    grep -rhoE --include=*.py "\"(qwen[0-9a-z_]*|hermes)\"" "$d" | sort -u | tr "\n" " "; echo
+    echo "== download tool"; command -v hf huggingface-cli || echo "(none)"
+  ' || echo "(container probe failed or timed out)"
+  echo "== container probe took $(since "$t0") s"
   echo "== gpua40"; sinfo -p gpua40 || true
   echo "== projects"; if command -v projinfo >/dev/null; then projinfo || true; fi
   echo "== storage (looking for a directory named *modlypass*)"
