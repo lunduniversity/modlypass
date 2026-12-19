@@ -80,7 +80,8 @@ probe() {
   echo "== gpua40"; sinfo -p gpua40 || true
   echo "== projects"; if command -v projinfo >/dev/null; then projinfo || true; fi
   echo "== storage (looking for a directory named *modlypass*)"
-  ls -d /projects/*/*modlypass* /projects/*modlypass* /lunarc/nobackup/projects/*modlypass* 2>/dev/null || echo "(none found in the usual places)"
+  local found; found="$(compgen -G '/projects/*/*modlypass*'; compgen -G '/projects/*modlypass*'; compgen -G '/lunarc/nobackup/projects/*modlypass*')" || true
+  echo "${found:-(none found in the usual places)}"
   echo "== home quota"
   if command -v snicquota >/dev/null; then snicquota || true; else df -h "$HOME"; fi
   echo "== settings: models=$models cache=$cache module=$vmodule"
@@ -122,7 +123,8 @@ tokens() { sed -n 's/.*"completion_tokens":[[:space:]]*\([0-9]*\).*/\1/p' <<<"$1
 
 job() {
   local sif="$1" models="$2" cache="$3" name="$4" parser="$5" maxlen="$6" util="$7"; shift 7
-  local port=$(( 20000 + RANDOM % 20000 )) base hdr t0 pid
+  # hdr and pid stay global: the EXIT trap runs after this function has returned.
+  local port=$(( 20000 + RANDOM % 20000 )) base t0
   base="http://127.0.0.1:$port"
   hdr="$(mktemp)"; chmod 600 "$hdr"
   APPTAINERENV_VLLM_API_KEY="$(head -c 24 /dev/urandom | base64 | tr -d '/+=')"
@@ -147,9 +149,11 @@ job() {
   echo "== READY after $(since "$t0") s"
   nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader || true
   curl -s -H @"$hdr" "$base/v1/models" || true; echo
+  local code; code="$(curl -s -o /dev/null -w '%{http_code}' "$base/v1/models" || true)"
+  if [[ "$code" == 401 ]]; then echo "== API KEY: OK (401 without key)"; else echo "== API KEY: FAIL (HTTP $code without key)"; fi
 
   local body r t
-  body='{"model":"'"$name"'","messages":[{"role":"user","content":"Write a Scala 3 program that prints the first 20 Fibonacci numbers. Code only."}],"max_tokens":512,"temperature":0.7}'
+  body='{"model":"'"$name"'","messages":[{"role":"user","content":"Write a Scala 3 program that prints the first 20 Fibonacci numbers. Code only."}],"max_tokens":512,"ignore_eos":true,"temperature":0.7}'
   t="$(now)"; r="$(curl -s -H @"$hdr" -H 'Content-Type: application/json' -d "$body" "$base/v1/chat/completions" || true)"
   echo "== SPEED (1 request): $(tokens "$r") tokens in $(since "$t") s"
   echo "${r:0:1500}"; echo
