@@ -66,3 +66,11 @@ On the gateway host, in the repo: `deploy/keys.sh worker-key new <name>` (or
 `scala run gateway -- worker-key new <name>` without the service). Here: put the key in
 `~/.config/modlypass/worker-key` with `nano`, then `chmod 600 ~/.config/modlypass/worker-key`.
 Revoke the old key on the gateway host when the new one works: `deploy/keys.sh worker-key revoke <old>`.
+
+## vLLM trial (no worker yet)
+
+`worker/vllm-trial.sh` tests the HPC centre's vLLM Apptainer image on its own (PRD Issue
+vllmIntegration): `probe` (what the image supports, free GPUs, storage), `download <hf-id>`
+(weights, on the login node), `submit <name>` (a GPU job that serves the model on 127.0.0.1 with
+a random key, measures start time and speed, tests a tool call, and stops). Settings and
+details are in the script's header. Output in `~/.local/state/modlypass/`.

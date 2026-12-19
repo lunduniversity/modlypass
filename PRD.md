@@ -250,6 +250,7 @@ Open questions we investigate with measurements before anything is decided. We a
   * Idea: vllmConcurrency has
     * Spec: vLLM's gain is many requests at once (continuous batching, Idea: vllmPool). Check how many requests the gateway sends to one worker at a time and tune perKeyConcurrency and fairQueue to it; measure parallel requests and tokens per second against Ollama on the same A40.
   * Comment: Order: first vllm serve by hand in an interactive job, tested with curl and a coding agent (edits especially); then the engine option in the worker with tests; then the measurements. The --api-key also closes the gap of other jobs on a shared node reaching the model server.
+  * Comment: 2026-12-19: the HPC centre provides vLLM 0.35.0 as an Apptainer image with a module. Its wrapper listens on the node's network address without a key and takes no extra options, so worker/vllm-trial.sh runs the image directly (127.0.0.1, random key in the environment) and does the first step as a batch job with a scripted smoke test. Qwen4 needs vLLM 0.36.0 or newer according to the vLLM recipe, and its documented targets do not include Ampere GPUs; the trial starts with a Qwen3 coder model.
 
 * Idea: ctx256kOneSlot hurts Goal: fairSharing
 * Idea: vllmPool helps Goal: fairSharing

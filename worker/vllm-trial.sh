@@ -1,0 +1,171 @@
+#!/bin/bash
+# vLLM trial on the HPC centre's Apptainer image (PRD Issue vllmIntegration, Feature vllmTrial).
+# Stand-alone: it does not start the modlypass worker. Run on the login node.
+#
+#   worker/vllm-trial.sh probe                   what the image offers: version, Qwen architectures,
+#                                                tool-call and reasoning parsers, free GPUs, storage
+#   worker/vllm-trial.sh download <hf-id> [dir]  Hugging Face weights into $VLLM_MODELS/<name>
+#   worker/vllm-trial.sh submit <name> [vllm serve options...]
+#                                                a GPU job: serve $VLLM_MODELS/<name>, run a smoke
+#                                                test (start time, speed, tool call, 8 in parallel),
+#                                                then stop
+#
+# Settings: ~/.config/modlypass/settings.conf (KEY=value lines), or environment variables:
+#   ACCOUNTNAME=<account>        Slurm account (see: projinfo), required by submit
+#   VLLM_MODULE=vLLM/0.35.0      module whose directory holds the image vllm-<version>.sif
+#   VLLM_SIF=<path>              the image itself (skips the module lookup)
+#   VLLM_MODELS=$HOME/models     model weights (better: project storage)
+#   VLLM_CACHE=$HOME/vllm_cache  vLLM's own cache (compiled kernels, CUDA graphs)
+#   PARTITION=gpua40  TIME=0:45:00  MAX_MODEL_LEN=65536  TOOL_PARSER=qwen3_coder  GPU_UTIL=0.92
+#
+# The server listens on 127.0.0.1 only, with a random API key passed in the environment (not
+# on the command line, which other users of a shared node can see with ps). The image's own
+# wrapper listens on the node's network address without a key, so it is not used here.
+# Output: ~/.local/state/modlypass/ (probe.txt, vllm-trial-<jobid>.log)
+set -euo pipefail
+
+conf="${MODLYPASS_SETTINGS:-$HOME/.config/modlypass/settings.conf}"
+setting() {
+  [[ -f "$conf" ]] || return 0
+  sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$conf" | tail -n 1 | sed 's/^["'\'']//; s/["'\'']$//'
+}
+get() { local v="${!1:-$(setting "$1")}"; echo "${v:-$2}"; }
+
+vmodule="$(get VLLM_MODULE vLLM/0.35.0)"
+models="$(get VLLM_MODELS "$HOME/models")"
+cache="$(get VLLM_CACHE "$HOME/vllm_cache")"
+logdir="${XDG_STATE_HOME:-$HOME/.local/state}/modlypass"
+mkdir -p "$logdir"
+
+# The module only puts its directories on PATH and sets VLLM_VERSION; the image lies beside them.
+find_sif() {
+  local sif; sif="$(get VLLM_SIF "")"
+  if [[ -n "$sif" ]]; then echo "$sif"; return; fi
+  local out ver path d
+  out="$(bash -lc 'module load "$1" >/dev/null 2>&1 && echo "$VLLM_VERSION" && echo "$PATH"' x "$vmodule")" || {
+    echo "[vllm-trial] module load $vmodule failed; set VLLM_SIF=<path to .sif>" >&2; exit 1; }
+  ver="$(sed -n 1p <<<"$out")"; path="$(sed -n 2p <<<"$out")"
+  IFS=: read -ra dirs <<<"$path"
+  for d in "${dirs[@]}"; do
+    for f in "$d/vllm-$ver.sif" "$d/../$ver/vllm-$ver.sif" "$d/../vllm-$ver.sif"; do
+      [[ -f "$f" ]] && { readlink -f "$f"; return; }
+    done
+  done
+  echo "[vllm-trial] no vllm-$ver.sif beside module $vmodule; set VLLM_SIF=<path>" >&2; exit 1
+}
+
+probe() {
+  local sif; sif="$(find_sif)"
+  echo "== image: $sif"; ls -la "$(dirname "$sif")"
+  echo "== runscript"; apptainer inspect --runscript "$sif" || true
+  echo "== vllm --version"; apptainer exec "$sif" vllm --version 2>&1 | tail -n 1 || true
+  echo "== Qwen architectures this vLLM knows"
+  apptainer exec "$sif" python3 -c \
+    "from vllm import ModelRegistry; print(sorted(a for a in ModelRegistry.get_supported_archs() if 'Qwen' in a))" 2>&1 | tail -n 1 || true
+  echo "== parsers"
+  apptainer exec "$sif" vllm serve --help=all 2>&1 | grep -iE -A4 -- '--(tool-call|reasoning)-parser' | head -n 40 || true
+  echo "== download tool in image"; apptainer exec "$sif" bash -c 'command -v hf huggingface-cli' || true
+  echo "== gpua40"; sinfo -p gpua40 || true
+  echo "== projects"; command -v projinfo >/dev/null && projinfo || true
+  echo "== storage (looking for a directory named *modlypass*)"
+  ls -d /projects/*/*modlypass* /projects/*modlypass* /lunarc/nobackup/projects/*modlypass* 2>/dev/null || echo "(none found in the usual places)"
+  echo "== home quota"; command -v snicquota >/dev/null && snicquota || df -h "$HOME"
+  echo "== settings: models=$models cache=$cache module=$vmodule"
+}
+
+download() {
+  local id="${1:?usage: download <hf-id> [dir]}" sif dir
+  sif="$(find_sif)"; dir="${2:-$models/$(basename "$id")}"
+  mkdir -p "$dir" "$cache/hf"
+  echo "[vllm-trial] $id -> $dir"
+  APPTAINERENV_HF_HOME="$cache/hf" apptainer exec --bind "$dir" --bind "$cache" "$sif" \
+    bash -c 'if command -v hf >/dev/null; then hf download "$1" --local-dir "$2"; else huggingface-cli download "$1" --local-dir "$2"; fi' \
+    x "$id" "$dir"
+  du -sh "$dir"
+}
+
+submit() {
+  local name="${1:?usage: submit <name under $VLLM_MODELS> [vllm serve options...]}"; shift
+  [[ -d "$models/$name" ]] || { echo "[vllm-trial] no $models/$name; run download first" >&2; exit 1; }
+  local account sif jobid
+  account="$(get ACCOUNTNAME "")"
+  [[ -n "$account" ]] || { echo "[vllm-trial] no ACCOUNTNAME; put it in $conf (see: projinfo)" >&2; exit 1; }
+  sif="$(find_sif)"
+  mkdir -p "$cache"
+  jobid="$(sbatch --parsable -A "$account" -p "$(get PARTITION gpua40)" --gres=gpu:1 -N 1 -n 1 --cpus-per-task=8 \
+    -t "$(get TIME 0:45:00)" -J modlypass-vllm-trial --output="$logdir/vllm-trial-%j.log" \
+    "$0" _job "$sif" "$models" "$cache" "$name" "$(get TOOL_PARSER qwen3_coder)" \
+    "$(get MAX_MODEL_LEN 65536)" "$(get GPU_UTIL 0.92)" "$@")"
+  jobid="${jobid%%;*}"
+  echo "Submitted batch job $jobid"
+  echo "follow: tail -f $logdir/vllm-trial-$jobid.log   queue: squeue -u $USER   stop: scancel $jobid"
+}
+
+# ---- the batch job ----
+now() { date +%s.%N; }
+since() { awk -v a="$1" -v b="$(now)" 'BEGIN { printf "%.1f", b - a }'; }
+tokens() { sed -n 's/.*"completion_tokens":[[:space:]]*\([0-9]*\).*/\1/p' <<<"$1"; }
+
+job() {
+  local sif="$1" models="$2" cache="$3" name="$4" parser="$5" maxlen="$6" util="$7"; shift 7
+  local port=$(( 20000 + RANDOM % 20000 )) base hdr t0 pid
+  base="http://127.0.0.1:$port"
+  hdr="$(mktemp)"; chmod 600 "$hdr"
+  APPTAINERENV_VLLM_API_KEY="$(head -c 24 /dev/urandom | base64 | tr -d '/+=')"
+  export APPTAINERENV_VLLM_API_KEY
+  echo "Authorization: Bearer $APPTAINERENV_VLLM_API_KEY" >"$hdr"
+  export APPTAINERENV_HF_HOME=/cache/hf APPTAINERENV_VLLM_CACHE_ROOT=/cache/vllm APPTAINERENV_HF_HUB_OFFLINE=1
+  echo "== job $SLURM_JOB_ID: $name, parser $parser, max-model-len $maxlen, gpu util $util, extra: $*"
+  nvidia-smi --query-gpu=name,memory.total --format=csv,noheader || true
+
+  t0="$(now)"
+  apptainer exec --nv --bind "$cache:/cache" --bind "$models:/models" "$sif" \
+    vllm serve "/models/$name" --served-model-name "$name" --host 127.0.0.1 --port "$port" \
+    --enable-prefix-caching --enable-auto-tool-choice --tool-call-parser "$parser" \
+    --max-model-len "$maxlen" --gpu-memory-utilization "$util" "$@" &
+  pid=$!
+  trap 'kill "$pid" 2>/dev/null; rm -f "$hdr"' EXIT
+
+  until curl -sf "$base/health" >/dev/null 2>&1; do
+    kill -0 "$pid" 2>/dev/null || { echo "== FAIL: vllm serve exited before it was ready"; exit 1; }
+    sleep 5
+  done
+  echo "== READY after $(since "$t0") s"
+  nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader || true
+  curl -s -H @"$hdr" "$base/v1/models" || true; echo
+
+  local body r t
+  body='{"model":"'"$name"'","messages":[{"role":"user","content":"Write a Scala 3 program that prints the first 20 Fibonacci numbers. Code only."}],"max_tokens":512,"temperature":0.7}'
+  t="$(now)"; r="$(curl -s -H @"$hdr" -H 'Content-Type: application/json' -d "$body" "$base/v1/chat/completions" || true)"
+  echo "== SPEED (1 request): $(tokens "$r") tokens in $(since "$t") s"
+  echo "${r:0:1500}"; echo
+
+  local tool='{"model":"'"$name"'","messages":[{"role":"user","content":"What does the file build.sbt contain? Use the tool."}],"tools":[{"type":"function","function":{"name":"read_file","description":"Read a text file","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}}],"max_tokens":300}'
+  r="$(curl -s -H @"$hdr" -H 'Content-Type: application/json' -d "$tool" "$base/v1/chat/completions" || true)"
+  if grep -q '"tool_calls":[[:space:]]*\[[[:space:]]*{' <<<"$r" && grep -q 'read_file' <<<"$r"; then
+    echo "== TOOL CALL: OK"
+  else
+    echo "== TOOL CALL: FAIL"
+  fi
+  echo "${r:0:1500}"; echo
+
+  local n=8 i k sum=0 out pids=(); out="$(mktemp -d)"
+  t="$(now)"
+  for ((i = 0; i < n; i++)); do
+    curl -s -H @"$hdr" -H 'Content-Type: application/json' -d "$body" "$base/v1/chat/completions" >"$out/$i" &
+    pids+=($!)
+  done
+  wait "${pids[@]}" || true
+  for ((i = 0; i < n; i++)); do k="$(tokens "$(cat "$out/$i")")"; sum=$(( sum + ${k:-0} )); done
+  echo "== SPEED ($n in parallel): $sum tokens in $(since "$t") s"
+  rm -rf "$out"
+  echo "== DONE"
+}
+
+case "${1:-}" in
+  probe) probe 2>&1 | tee "$logdir/probe.txt"; echo "[vllm-trial] saved in $logdir/probe.txt" ;;
+  download) shift; download "$@" ;;
+  submit) shift; submit "$@" ;;
+  _job) shift; job "$@" ;;
+  *) sed -n '2,13p' "$0"; exit 1 ;;
+esac
