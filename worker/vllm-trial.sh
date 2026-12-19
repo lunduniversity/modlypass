@@ -5,6 +5,9 @@
 #   worker/vllm-trial.sh probe                   what the image offers: version, Qwen architectures,
 #                                                tool-call and reasoning parsers, free GPUs, storage
 #   worker/vllm-trial.sh download <hf-id> [dir]  Hugging Face weights into $VLLM_MODELS/<name>
+#   worker/vllm-trial.sh pull <tag>              another vLLM image, e.g. pull qwen4 makes
+#                                                $VLLM_IMAGES/vllm-openai-qwen4.sif from
+#                                                docker://vllm/vllm-openai:qwen4 (use it with VLLM_SIF)
 #   worker/vllm-trial.sh submit <name> [vllm serve options...]
 #                                                a GPU job: serve $VLLM_MODELS/<name>, run a smoke
 #                                                test (start time, speed, tool call, 8 in parallel),
@@ -14,6 +17,7 @@
 #   ACCOUNTNAME=<account>        Slurm account (see: projinfo), required by submit
 #   VLLM_MODULE=vLLM/0.35.0      module whose directory holds the image vllm-<version>.sif
 #   VLLM_SIF=<path>              the image itself (skips the module lookup)
+#   VLLM_IMAGES=<dir>            where pull puts images; default: beside $VLLM_MODELS, in images/
 #   VLLM_MODELS=$HOME/models     model weights (better: project storage)
 #   VLLM_CACHE=$HOME/vllm_cache  vLLM's own cache (compiled kernels, CUDA graphs)
 #   PARTITION=gpua40  TIME=0:45:00  MAX_MODEL_LEN=65536  TOOL_PARSER=qwen3_coder  GPU_UTIL=0.92
@@ -34,6 +38,7 @@ get() { local v="${!1:-$(setting "$1")}"; echo "${v:-$2}"; }
 vmodule="$(get VLLM_MODULE vLLM/0.35.0)"
 models="$(get VLLM_MODELS "$HOME/models")"
 cache="$(get VLLM_CACHE "$HOME/vllm_cache")"
+images="$(get VLLM_IMAGES "$(dirname "$models")/images")"
 logdir="${XDG_STATE_HOME:-$HOME/.local/state}/modlypass"
 mkdir -p "$logdir"
 
@@ -99,6 +104,25 @@ download() {
   du -sh "$dir"
 }
 
+# apptainer pull converts the Docker layers into one .sif file. Its layer cache and temporary
+# files are large (several times the image), so keep them out of the home quota.
+pull() {
+  local tag="${1:?usage: pull <tag of vllm/vllm-openai, e.g. qwen4>}" sif
+  sif="$images/vllm-openai-$tag.sif"
+  mkdir -p "$images" "$cache/apptainer/cache" "$cache/apptainer/tmp"
+  if [[ -f "$sif" ]]; then
+    echo "[vllm-trial] $sif exists; delete it to pull again"
+  else
+    echo "[vllm-trial] docker://vllm/vllm-openai:$tag -> $sif (takes a while)"
+    APPTAINER_CACHEDIR="$cache/apptainer/cache" APPTAINER_TMPDIR="$cache/apptainer/tmp" \
+      apptainer pull "$sif" "docker://vllm/vllm-openai:$tag"
+  fi
+  ls -lh "$sif"
+  # shellcheck disable=SC2016  # expands inside the container, on purpose
+  apptainer exec "$sif" bash -c 'python3 -c "import importlib.metadata as m; print(\"vllm\", m.version(\"vllm\"))"' || true
+  echo "[vllm-trial] use it: VLLM_SIF=$sif worker/vllm-trial.sh submit <name> [vllm serve options...]"
+}
+
 submit() {
   local name="${1:?usage: submit <name under $VLLM_MODELS> [vllm serve options...]}"; shift
   [[ -d "$models/$name" ]] || { echo "[vllm-trial] no $models/$name; run download first" >&2; exit 1; }
@@ -132,7 +156,9 @@ job() {
   echo "Authorization: Bearer $APPTAINERENV_VLLM_API_KEY" >"$hdr"
   export APPTAINERENV_HF_HOME=/cache/hf APPTAINERENV_VLLM_CACHE_ROOT=/cache/vllm APPTAINERENV_HF_HUB_OFFLINE=1
   echo "== job $SLURM_JOB_ID: $name, parser $parser, max-model-len $maxlen, gpu util $util, extra: $*"
-  nvidia-smi --query-gpu=name,memory.total --format=csv,noheader || true
+  # The driver version matters for images newer than the module (their CUDA may need a newer driver).
+  nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader || true
+  echo "== image: $sif"
 
   t0="$(now)"
   apptainer exec --nv --bind "$cache:/cache" --bind "$models:/models" "$sif" \
@@ -183,7 +209,8 @@ job() {
 case "${1:-}" in
   probe) probe 2>&1 | tee "$logdir/probe.txt"; echo "[vllm-trial] saved in $logdir/probe.txt" ;;
   download) shift; download "$@" ;;
+  pull) shift; pull "$@" ;;
   submit) shift; submit "$@" ;;
   _job) shift; job "$@" ;;
-  *) sed -n '2,13p' "$0"; exit 1 ;;
+  *) sed -n '2,23p' "$0"; exit 1 ;;
 esac
