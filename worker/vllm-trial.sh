@@ -66,10 +66,11 @@ probe() {
   apptainer exec "$sif" vllm serve --help=all 2>&1 | grep -iE -A4 -- '--(tool-call|reasoning)-parser' | head -n 40 || true
   echo "== download tool in image"; apptainer exec "$sif" bash -c 'command -v hf huggingface-cli' || true
   echo "== gpua40"; sinfo -p gpua40 || true
-  echo "== projects"; command -v projinfo >/dev/null && projinfo || true
+  echo "== projects"; if command -v projinfo >/dev/null; then projinfo || true; fi
   echo "== storage (looking for a directory named *modlypass*)"
   ls -d /projects/*/*modlypass* /projects/*modlypass* /lunarc/nobackup/projects/*modlypass* 2>/dev/null || echo "(none found in the usual places)"
-  echo "== home quota"; command -v snicquota >/dev/null && snicquota || df -h "$HOME"
+  echo "== home quota"
+  if command -v snicquota >/dev/null; then snicquota || true; else df -h "$HOME"; fi
   echo "== settings: models=$models cache=$cache module=$vmodule"
 }
 
@@ -78,6 +79,7 @@ download() {
   sif="$(find_sif)"; dir="${2:-$models/$(basename "$id")}"
   mkdir -p "$dir" "$cache/hf"
   echo "[vllm-trial] $id -> $dir"
+  # shellcheck disable=SC2016  # $1 and $2 expand inside the container's bash, on purpose
   APPTAINERENV_HF_HOME="$cache/hf" apptainer exec --bind "$dir" --bind "$cache" "$sif" \
     bash -c 'if command -v hf >/dev/null; then hf download "$1" --local-dir "$2"; else huggingface-cli download "$1" --local-dir "$2"; fi' \
     x "$id" "$dir"
