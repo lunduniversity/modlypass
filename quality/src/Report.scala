@@ -73,20 +73,15 @@ object Report {
     val label = run.flatMap(_.obj.get("label").flatMap(_.strOpt)).getOrElse("?")
     val thinking = run.flatMap(_.obj.get("thinking").map(_.bool.toString)).getOrElse("?")
     os.write.over(cfg.out / "scores.tsv", tsv(scored))
-    val md =
-      s"""# ${ts.name}: $label (thinking $thinking)
-         |
-         |${answerStats(cfg, ts)}
-         |
-         |Mean points per answer (judge = human-judged, see judge.md):
-         |
-         |${table(ts, scored)}
-         |
-         |Long prompts:
-         |${longPrompts(cfg, ts)}
-         |
-         |Details per answer: scores.tsv. Work folders: work/.
-         |""".stripMargin
+    // Not stripMargin: it would also strip the leading | of the interpolated table's lines.
+    val md = List(
+      s"# ${ts.name}: $label (thinking $thinking)",
+      answerStats(cfg, ts),
+      "Mean points per answer (judge = human-judged, see judge.md):",
+      table(ts, scored),
+      s"Long prompts:\n${longPrompts(cfg, ts)}",
+      "Details per answer: scores.tsv. Work folders: work/.",
+    ).mkString("", "\n\n", "\n")
     os.write.over(cfg.out / "report.md", md)
     os.write.over(cfg.out / "judge.md", judge(cfg, ts))
     println(md)

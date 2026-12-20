@@ -8,6 +8,8 @@ package quality
   *   check    --tasks <dir> --out <dir> [--tt tt] [--parallel 4] [sandbox options]
   *   selftest --tasks <dir> [--tt tt] [sandbox options]   score reference answers in <tasks>/reference
   *   warm     [sandbox options]                 fill the sandbox's dependency cache
+  *   judgepack --tasks <dir> --runs <out1>,<out2> --out <dir> [--only R1,R2] [--seed n]
+  *            blinded pages per human-judged task + a code-to-run mapping to open afterwards
   *
   * Sandbox options: --sif <apptainer image> --cache <dir> [--no-network]; without --sif, scala-cli
   * runs directly (only for trusted answers, e.g. the self-test on a workstation).
@@ -76,11 +78,15 @@ object Cli {
         println(s"[quality] warm: exit ${r.exit} in ${r.seconds.round} s ${if r.exit != 0 then r.err.takeRight(500) else ""}")
         os.remove.all(work)
         sys.exit(if r.exit == 0 then 0 else 1)
+      case Some("judgepack") =>
+        val runs = req("runs").split(",").map(_.trim).filter(_.nonEmpty).map(path).toList
+        Judge.write(path(req("tasks")), ts, runs, o.get("only").fold(Set.empty[String])(_.split(",").map(_.trim).toSet),
+          path(req("out")), o.get("seed").fold(20261220L)(_.toLong))
       case Some("selftest") =>
         val ok = SelfTest.run(path(req("tasks")), ts, sandbox(o), o.getOrElse("tt", "tt"))
         sys.exit(if ok then 0 else 1)
       case _ =>
-        println("usage: run | check | selftest (see quality/src/Cli.scala)")
+        println("usage: run | check | selftest | warm | judgepack (see quality/src/Cli.scala)")
         sys.exit(1)
     }
   }

@@ -152,6 +152,37 @@ class ScoreTest extends munit.FunSuite {
     assertEquals(two.linesIterator.count(_.contains("munit")), 1)
   }
 
+  test("Judge.assign: a reproducible permutation with unique codes, independent of input order") {
+    val items = for run <- List("Model-thinking-off", "Model-thinking-on"); level <- List("none", "short", "full"); k <- 1 to 3
+    yield Judge.Item("R1", run, level, k, s"answer $run $level $k", None)
+    val a = Judge.assign(items, 20261220L)
+    assertEquals(a.map(_.item).toSet, items.toSet)
+    assertEquals(a.map(_.code).distinct.size, 18)
+    assertEquals(a.head.code.take(4), "R1-0")
+    assertEquals(Judge.assign(items.reverse, 20261220L), a) // same seed, any input order: same codes
+    assertNotEquals(Judge.assign(items, 7L).map(_.item), a.map(_.item))
+    assert(a.map(_.item.run).take(9).distinct.size == 2, "runs should be mixed in the first half")
+  }
+
+  test("Judge.page: shows codes only, never run labels, levels or answer numbers") {
+    val items = List(
+      Judge.Item("R3", "Model-thinking-off", "none", 1, "Release 1: A, B, C. Release 2: D, F.", Some("A,B,C | D,F")),
+      Judge.Item("R3", "Model-thinking-on", "none", 2, "Plan: A, B | C, D, F", Some("A,B | C,D,F")),
+    )
+    val task = Task("R3", "Selection: release plan", "Plan two releases.", scoring = Scoring.Manual(None))
+    val p = Judge.page(task, task.prompt, Nil, Some("| A | 4.5 |\nOptimum 29.5"), Judge.assign(items, 1L))
+    assert(p.contains("| A | 4.5 |"), "tables in keys and answers keep their leading |")
+    List("thinking", "Model-", "none", "a1", "a2").foreach(s => assert(!p.contains(s), s"page leaks '$s'"))
+    assert(p.contains("R3-01") && p.contains("R3-02") && p.contains("Optimum 29.5"))
+    assert(p.contains("`A,B,C | D,F`"), "extracted plan shown for checking")
+    assert(p.contains("| R3-01 |"), "score table row per code")
+  }
+
+  test("Judge.planFrom reads the plan field of a scores.tsv details cell") {
+    assertEquals(Judge.planFrom("plan=A,B,C | D,F; capacity=true; deps=true"), Some("A,B,C | D,F"))
+    assertEquals(Judge.planFrom("compile=OK; run0=OK"), None)
+  }
+
   test("Cli.parse reads values and flags") {
     assertEquals(Cli.parse(Seq("--out", "x", "--no-network", "--answers", "1")),
       Map("out" -> "x", "no-network" -> "true", "answers" -> "1"))
