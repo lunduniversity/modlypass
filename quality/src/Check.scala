@@ -40,7 +40,8 @@ object Check {
         val outOk = spec.stdout.forall(e => Score.normalize(r.out) == Score.normalize(e))
         val errOk = spec.stderrContains.forall(e => r.err.contains(e))
         val ok = !r.timedOut && r.exit == spec.exit && outOk && errOk
-        (ok, s"run$i" -> (if ok then "OK" else s"FAIL exit=${r.exit}${if r.timedOut then " timeout" else ""} out=${r.out.take(120).replace('\n', '/')}"))
+        val err = r.err.linesIterator.map(_.trim).filter(_.nonEmpty).toList.takeRight(3).mkString(" | ").take(300)
+        (ok, s"run$i" -> (if ok then "OK" else s"FAIL exit=${r.exit}${if r.timedOut then " timeout" else ""} out=${r.out.take(120).replace('\n', '/')} err=$err"))
       }
       (if results.forall(_._1) then 2.0 else 1.0, ("compile" -> "OK") :: results.map(_._2) ::: common(code))
     }
