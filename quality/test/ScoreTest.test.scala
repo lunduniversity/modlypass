@@ -171,11 +171,32 @@ class ScoreTest extends munit.FunSuite {
     )
     val task = Task("R3", "Selection: release plan", "Plan two releases.", scoring = Scoring.Manual(None))
     val p = Judge.page(task, task.prompt, Nil, Some("| A | 4.5 |\nOptimum 29.5"), Judge.assign(items, 1L))
-    assert(p.contains("| A | 4.5 |"), "tables in keys and answers keep their leading |")
+    assert(p.contains("| A   | 4.5 |"), "tables in keys and answers keep their leading | (and are aligned)")
     List("thinking", "Model-", "none", "a1", "a2").foreach(s => assert(!p.contains(s), s"page leaks '$s'"))
     assert(p.contains("R3-01") && p.contains("R3-02") && p.contains("Optimum 29.5"))
     assert(p.contains("`A,B,C | D,F`"), "extracted plan shown for checking")
     assert(p.contains("| R3-01 |"), "score table row per code")
+  }
+
+  test("Judge.alignTables pads cells so | line up, keeps text, colons and code with |") {
+    val md =
+      """Text before.
+        || Code | #1 | Valid extras |
+        ||---|:-:|---|
+        || R2-01 | y | 2 (R8 → rationale) |
+        || R2-10 |  |
+        |Text after with a | pipe.
+        || A | `x | y` |""".stripMargin
+    val out = Judge.alignTables(md).split("\n").toList
+    assertEquals(out.head, "Text before.")
+    assertEquals(out(1), "| Code  | #1  | Valid extras       |")
+    assertEquals(out(2), "| ----- | :-: | ------------------ |")
+    assertEquals(out(3), "| R2-01 | y   | 2 (R8 → rationale) |")
+    assertEquals(out(4), "| R2-10 |     |                    |") // short row padded with empty cells
+    assertEquals(out(5), "Text after with a | pipe.")             // not a table line: unchanged
+    assertEquals(out(6), "| A   | `x | y` |")                     // | inside code is not a separator
+    val rows = out.slice(1, 5).map(_.length)
+    assert(rows.distinct.size == 1, s"all rows of a table have one length: $rows")
   }
 
   test("Judge.planFrom reads the plan field of a scores.tsv details cell") {

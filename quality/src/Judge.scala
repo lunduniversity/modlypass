@@ -51,8 +51,62 @@ object Judge {
       answers,
       "# Scores",
       scoreTable(task.id, coded.map(_.code)),
-    ).filter(_.nonEmpty).mkString("", "\n\n", "\n")
+    ).filter(_.nonEmpty).mkString("", "\n\n", "\n").pipe(alignTables)
   }
+
+  /** Pure: the cells of a table line, split at | that is neither escaped nor inside `code`. */
+  def cells(line: String): List[String] = {
+    val body = line.trim.stripPrefix("|").pipe(s => if s.endsWith("|") && !s.endsWith("\\|") then s.dropRight(1) else s)
+    val out = collection.mutable.ListBuffer.empty[String]
+    val cur = new StringBuilder
+    var inCode = false
+    var i = 0
+    while i < body.length do {
+      val c = body(i)
+      if c == '\\' && i + 1 < body.length then { cur.append(c).append(body(i + 1)); i += 1 }
+      else if c == '`' then { inCode = !inCode; cur.append(c) }
+      else if c == '|' && !inCode then { out += cur.toString.trim; cur.clear() }
+      else cur.append(c)
+      i += 1
+    }
+    out += cur.toString.trim
+    out.toList
+  }
+
+  /** Pure: display width, counting code points (so — and → are one column each). */
+  def width(s: String): Int = s.codePointCount(0, s.length)
+
+  private val SepCell = """:?-{1,}:?""".r
+
+  /** Pure: every Markdown table (a run of lines starting with |) padded so its | line up for a
+    * human reading the raw file. Cell text is unchanged; separator rows keep their colons. */
+  def alignTables(md: String): String = {
+    def isRow(l: String) = l.trim.startsWith("|")
+    def align(rows: List[String]): List[String] = {
+      val cs = rows.map(cells)
+      val n = cs.map(_.size).max
+      val padded = cs.map(r => r ++ List.fill(n - r.size)(""))
+      val isSep = padded.map(r => r.forall(c => c.isEmpty || SepCell.matches(c)) && r.exists(_.nonEmpty))
+      val widths = (0 until n).map(j => padded.zip(isSep).collect { case (r, false) => width(r(j)) }.maxOption.getOrElse(3).max(3))
+      padded.zip(isSep).map { (r, sep) =>
+        r.zipWithIndex.map { (c, j) =>
+          if sep then {
+            val l = c.startsWith(":"); val rt = c.endsWith(":") && c.length > 1
+            (if l then ":" else "-") + "-" * (widths(j) - 2) + (if rt then ":" else "-")
+          } else c + " " * (widths(j) - width(c))
+        }.mkString("| ", " | ", " |")
+      }
+    }
+    val lines = md.split("\n", -1).toList
+    val out = collection.mutable.ListBuffer.empty[String]
+    var block = List.empty[String]
+    def flush(): Unit = { if block.nonEmpty then out ++= align(block.reverse); block = Nil }
+    lines.foreach(l => if isRow(l) then block = l :: block else { flush(); out += l })
+    flush()
+    out.mkString("\n")
+  }
+
+  extension [A](a: A) private def pipe[B](f: A => B): B = f(a)
 
   /** Pure: the plan field from a scores.tsv row's details (`plan=A,B,C | D,F; ...`). */
   def planFrom(details: String): Option[String] =
