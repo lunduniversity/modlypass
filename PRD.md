@@ -367,6 +367,22 @@ Open questions we investigate with measurements before anything is decided. We a
 * Issue: misuse relatesTo Feature: apiKeys
 * Issue: misuse relatesTo Issue: toolCallParsing
 
+* Issue: researchJobFeedback has
+  * Spec: Investigate how the logs and results of research jobs at the HPC centre (model trials and quality tests with worker/vllm-trial.sh) reach the admin, and an agent helping the admin, without copying them by hand from a terminal.
+  * Why: Today the admin logs in with two-factor authentication, submits each job and pastes its log back to the agent piece by piece. The submitting is short; the pasting is slow and loses lines, and a long run cannot be followed while the admin is away.
+  * Comment: Decided 2026-12-20: logs flow one way only, from the job out to the gateway; nothing new may reach into the HPC centre. Considered and rejected, to keep the trust the HPC centre has given the project: (1) an agent reusing the admin's authenticated SSH session (a tmux session or an SSH control socket on the gateway host) to submit and watch jobs, which would let automation act on the admin's two-factor login and would give a compromised gateway host access to the HPC centre; (2) the gateway submitting jobs through a worker (admin page to websocket to worker to sbatch), which would turn a public web service into a way to run commands at the HPC centre. Jobs are still submitted only by the admin, by hand.
+  * Idea: jobLogShipping has
+    * Spec: A research job runs a small log shipper next to its work (for example the worker binary in a ship-log mode) that follows the job's log file and sends its lines over the worker's outbound websocket, authenticated with a worker key. The gateway appends them to one file per worker and job under its state directory and the admin page lists the logs and shows the end of each. The message type is send-only: the gateway answers with acknowledgements and never sends commands on this path.
+    * Why: Removes the manual pasting without any new way into the HPC centre: the job already connects out, the same way a worker does.
+    * Comment: Constraints: only authenticated workers may send, each into its own namespace; a size limit per log, a rate limit and a retention time (for example 30 days), so a runaway log cannot fill the gateway host; only research and operations logs are shipped, never conversation content (Goal: privacy), and the shipper sends only the file it is given; anything that looks like a key is masked before sending, in case a key ever reaches a log.
+  * Idea: logReadOnlyKey has
+    * Spec: The admin's workstation reads the shipped logs over SSH with a dedicated key that the gateway host accepts only with restrict and a forced command: a small script that allows only "list" and "tail <job id> [lines]", checks the job id against a strict pattern, reads only the log directory and runs as a user that can only read it. On the workstation, one fetch command uses that key, and an agent is allowed to run that command and not SSH in general.
+    * Why: The restriction sits where the key is accepted, so even a confused or compromised agent holding the key can only read job logs; an admin reviewing it reads one short script.
+
+* Idea: jobLogShipping helps Goal: lowOperatingEffort
+* Idea: logReadOnlyKey helps Goal: lowOperatingEffort
+* Issue: researchJobFeedback relatesTo Issue: vllmIntegration
+
 ## Releases
 
 * Release: iteration0 has
