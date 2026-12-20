@@ -49,10 +49,20 @@ object Judge {
       key.fold("(no key file)")(_.trim),
       "# Answers",
       answers,
-      "# Scores",
-      scoreTable(task.id, coded.map(_.code)),
+      s"(Scores go in `${task.id}-judge.md`, a separate file, so the two can be viewed side by side.)",
     ).filter(_.nonEmpty).mkString("", "\n\n", "\n").pipe(alignTables)
   }
+
+  /** Pure: the sheet a judge writes in: the key again (to keep in view) and the score table. */
+  def sheet(task: Task, key: Option[String], codes: List[String]): String =
+    List(
+      s"# Scores: ${task.id} ${task.title}",
+      s"Answers are in `${task.id}.md`. Fill in one row per code; spacing does not matter.",
+      "## Key",
+      key.fold("(no key file)")(_.trim),
+      "## Scores",
+      scoreTable(task.id, codes),
+    ).mkString("", "\n\n", "\n").pipe(alignTables)
 
   /** Pure: the cells of a table line, split at | that is neither escaped nor inside `code`. */
   def cells(line: String): List[String] = {
@@ -136,6 +146,11 @@ object Judge {
       val keyFile = tasksDir / s"${t.id.toLowerCase}-key.md"
       val key = Option.when(os.isFile(keyFile))(os.read(keyFile))
       os.write.over(out / s"${t.id}.md", page(t, t.prompt, atts, key, coded))
+      val sheetFile = out / s"${t.id}-judge.md"
+      // never overwrite a sheet the judge has started: scores are the one thing not regenerable
+      if os.exists(sheetFile) && os.read(sheetFile) != sheet(t, key, coded.map(_.code)) then
+        println(s"[quality] judgepack: ${t.id}: $sheetFile has edits, kept as is")
+      else os.write.over(sheetFile, sheet(t, key, coded.map(_.code)))
       println(s"[quality] judgepack: ${t.id}: ${coded.size} answers -> ${out / s"${t.id}.md"}")
       coded.map(c => List(c.code, c.item.run, c.item.level, c.item.k.toString).mkString("\t"))
     }

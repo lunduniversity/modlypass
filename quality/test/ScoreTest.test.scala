@@ -175,7 +175,11 @@ class ScoreTest extends munit.FunSuite {
     List("thinking", "Model-", "none", "a1", "a2").foreach(s => assert(!p.contains(s), s"page leaks '$s'"))
     assert(p.contains("R3-01") && p.contains("R3-02") && p.contains("Optimum 29.5"))
     assert(p.contains("`A,B,C | D,F`"), "extracted plan shown for checking")
-    assert(p.contains("| R3-01 |"), "score table row per code")
+    assert(!p.contains("| R3-01 |"), "no score table on the answers page")
+    val s = Judge.sheet(task, Some("Optimum 29.5"), Judge.assign(items, 1L).map(_.code))
+    assert(s.contains("| R3-01 |") && s.contains("| R3-02 |"), "score table row per code on the sheet")
+    assert(s.contains("Optimum 29.5"), "key repeated on the sheet")
+    List("thinking", "Model-", "none").foreach(x => assert(!s.contains(x), s"sheet leaks '$x'"))
   }
 
   test("Judge.alignTables pads cells so | line up, keeps text, colons and code with |") {
