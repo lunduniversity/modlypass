@@ -64,26 +64,59 @@ object Score {
 
   /** Pure: which features a piece of text mentions, by keyword (first word of the name) or by an id
     * that stands alone as a label, e.g. "A)", "(A", "A:", "A," or "A -". */
-  def mentions(text: String, fs: List[PlanFeature]): List[String] =
-    fs.filter { f =>
+  def mentions(text: String, fs: List[PlanFeature]): List[String] = positions(text, fs).map(_._1)
+
+  /** Pure: the features a text mentions with where each is first mentioned, in text order. */
+  def positions(text: String, fs: List[PlanFeature]): List[(String, Int)] =
+    fs.flatMap { f =>
       val kw = f.name.split("\\s+").head.toLowerCase.stripSuffix("s")
-      text.toLowerCase.contains(kw) ||
-      s"""(?<![A-Za-z])${f.id}(?=\\s*[:),\\]–-]|\\s*$$)|\\(${f.id}\\b""".r.findFirstIn(text).isDefined
-    }.map(_.id)
+      val byKw = Some(text.toLowerCase.indexOf(kw)).filter(_ >= 0)
+      val byId = s"""(?<![A-Za-z])${f.id}(?=\\s*[:),\\]–-]|\\s*$$)|\\(${f.id}\\b""".r.findFirstMatchIn(text).map(_.start)
+      (byKw.toList ++ byId.toList).minOption.map(f.id -> _)
+    }.sortBy(_._2)
+
+  private val ListItem = """^\s*(?:[-*+]|\d+[.)])\s.*""".r
+
+  /** Pure: the features one line of a release section puts in the release, so that features named
+    * only in a reason ("requires B") do not count: in a table row the first cell that names
+    * features; in a list item the first feature named; in any other line all features named. */
+  def lineItems(line: String, fs: List[PlanFeature]): List[String] =
+    if line.trim.startsWith("|") then
+      line.split('|').iterator.map(positions(_, fs)).find(_.nonEmpty).fold(Nil)(_.map(_._1))
+    else if ListItem.matches(line) then positions(line, fs).headOption.map(_._1).toList
+    else positions(line, fs).map(_._1)
+
+  /** Pure: the markdown heading level of a line (number of leading #), 0 if it is no heading. */
+  def headingLevel(line: String): Int = {
+    val n = line.takeWhile(_ == '#').length
+    if n > 0 && line.drop(n).startsWith(" ") then n else 0
+  }
+
+  private val Rule = """^\s*(?:-{3,}|\*{3,}|_{3,})\s*$""".r
+  private val LeftOut =
+    """(?i)^\W*(?:features?\s+)?(?:deferred|not\s+(?:scheduled|included|planned)|unscheduled|excluded|left\s+out|backlog|postponed|dependency\s+check).*""".r
 
   /** Pure: a plan extracted from the answer: for each release, the features of the last line that
     * starts with "Release i" or "Ri" and mentions features; if no such line mentions any, the
-    * lines up to the next release heading. Heuristic: the report asks for a human check. */
+    * items of its section (`lineItems`). A section ends at the next release heading, a markdown heading of the
+    * same or a higher level (any heading if the release line is none), a rule (---), or a line
+    * that starts a list of features left out (deferred, backlog, dependency check, ...).
+    * Heuristic: the report asks for a human check. */
   def extractPlan(text: String, fs: List[PlanFeature], releases: Int): List[List[String]] = {
     val lines = text.linesIterator.toVector
     def heading(i: Int) = s"""(?i)^\\W*(?:release\\s*$i|r$i)\\b.*""".r
+    def ends(level: Int)(line: String): Boolean = {
+      val h = headingLevel(line)
+      (1 to releases).exists(r => heading(r).matches(line)) ||
+      (h > 0 && (level == 0 || h <= level)) || Rule.matches(line) || LeftOut.matches(line)
+    }
     (1 to releases).toList.map { i =>
       val hs = lines.indices.filter(j => heading(i).matches(lines(j)))
       val inline = hs.reverse.map(j => mentions(lines(j), fs)).find(_.nonEmpty)
       inline.getOrElse {
         hs.lastOption.fold(Nil) { j =>
-          val next = lines.indices.drop(j + 1).find(n => (1 to releases).exists(r => heading(r).matches(lines(n))))
-          mentions(lines.slice(j + 1, next.getOrElse(lines.size)).mkString("\n"), fs)
+          val next = lines.indices.drop(j + 1).find(n => ends(headingLevel(lines(j)))(lines(n)))
+          lines.slice(j + 1, next.getOrElse(lines.size)).toList.flatMap(lineItems(_, fs)).distinct
         }
       }
     }

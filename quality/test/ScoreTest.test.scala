@@ -68,6 +68,46 @@ class ScoreTest extends munit.FunSuite {
     assertEquals(Score.extractPlan(text, fs, 2), List(List("A", "B", "C"), List("D", "F")))
   }
 
+  test("extractPlan: tables under headings, reasons naming other features, deferred and check sections") {
+    // the shape of a real answer (smoke job 4667205, R3): the old heuristic read B,D,E,F for release 2
+    val text =
+      """### Release 1 (Budget: 10)
+        |
+        || Order | Feature | Cost | Reason |
+        ||-------|---------|------|--------|
+        || 1 | **A — Login** | 3 | *Enabler.* Prerequisite for the two highest-value features (B, then C). |
+        || 2 | **B — Post message** | 5 | *Highest value.* Unlocks further value via C and D in later releases. |
+        || 3 | **C — Delete own message** | 2 | *Highest value/cost ratio* (3.25). Its dependency (B) is satisfied. |
+        |
+        |**Total: 3 + 5 + 2 = 10 cost units**
+        |
+        |---
+        |
+        |### Release 2 (Budget: 10)
+        |
+        || Order | Feature | Cost | Reason |
+        ||-------|---------|------|--------|
+        || 1 | **D — Notifications** | 3 | Dependency (B) satisfied; S2 strongly values it. |
+        || 2 | **F — Calendar link** | 5 | The equal-weight average (5.0) exceeds that of E. |
+        |
+        |---
+        |
+        |### Features Deferred (none scheduled)
+        |
+        || **E — Usage statistics** | 4 | Lowest value/cost ratio (0.88). |
+        |
+        |### Dependency Check
+        |
+        |- **C** requires B → B is in Release 1 (earlier)
+        |- **D** requires B → B is in Release 1 (earlier)""".stripMargin
+    assertEquals(Score.extractPlan(text, fs, 2), List(List("A", "B", "C"), List("D", "F")))
+    // the same with bullets whose reasons name other features, and a plain "Deferred:" line
+    val bullets =
+      "**Release 1**\n- A (login): needed by B\n- B (post message): top value\n- C (delete): requires B\n" +
+        "**Release 2**\n- D (notifications): requires B\n- F (calendar link): better than E\nDeferred: E (usage statistics)\n"
+    assertEquals(Score.extractPlan(bullets, fs, 2), List(List("A", "B", "C"), List("D", "F")))
+  }
+
   test("scorePlan checks capacity, dependencies and value") {
     val good = Score.scorePlan(List(List("A", "B", "C"), List("D", "F")), fs, 10, 29.5)
     assertEquals((good.capacityOk, good.depsOk, good.disjoint), (true, true, true))
