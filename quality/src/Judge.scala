@@ -23,6 +23,8 @@ object Judge {
       case "R1" => ("| Code | Key needs covered (0-6) | Which (#) | Notes |", 4)
       case "R2" => ("| Code | #1 | #2 | #3 | #4 | #5 | #6 | Found (0-6) | Valid extras | False alarms | Notes |", 11)
       case "R3" => ("| Code | Plan extracted right? (yes / correct plan) | Reason for every feature (0/1) | Notes |", 4)
+      case "C8" => ("| Code | #1 | #2 | #3 | #4 | Found (0-4) | Valid extras | False alarms | Notes |", 9)
+      case "R4" => ("| Code | Open, not leading (0-2) | Covers goals, tasks, quality, data (0-2) | Second technique with reason (0-2) | Total (0-6) | Notes |", 6)
       case _    => ("| Code | Score | Notes |", 3)
     }
     val sep = List.fill(cols)("---").mkString("|", "|", "|")

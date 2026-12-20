@@ -203,6 +203,18 @@ class ScoreTest extends munit.FunSuite {
     assert(rows.distinct.size == 1, s"all rows of a table have one length: $rows")
   }
 
+  test("Judge.scoreTable: C8 and R4 have their own columns, one row per code") {
+    val c8 = Judge.scoreTable("C8", List("C8-01", "C8-02")).split("\n").toList
+    assertEquals(Judge.cells(c8.head).size, 9)
+    assert(c8.head.contains("#4") && c8.head.contains("False alarms"))
+    assertEquals(c8.size, 4)
+    assert(c8.drop(2).forall(r => Judge.cells(r).size == 9))
+    val r4 = Judge.scoreTable("R4", List("R4-01")).split("\n").toList
+    assertEquals(Judge.cells(r4.head).size, 6)
+    assert(r4.head.contains("Second technique") && r4.head.contains("Total (0-6)"))
+    assertEquals(Judge.cells(r4(2)).size, 6)
+  }
+
   test("Judge.planFrom reads the plan field of a scores.tsv details cell") {
     assertEquals(Judge.planFrom("plan=A,B,C | D,F; capacity=true; deps=true"), Some("A,B,C | D,F"))
     assertEquals(Judge.planFrom("compile=OK; run0=OK"), None)
