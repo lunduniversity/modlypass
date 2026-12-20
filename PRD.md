@@ -252,6 +252,16 @@ Open questions we investigate with measurements before anything is decided. We a
   * Comment: Order: first vllm serve by hand in an interactive job, tested with curl and a coding agent (edits especially); then the engine option in the worker with tests; then the measurements. The --api-key also closes the gap of other jobs on a shared node reaching the model server.
   * Comment: 2026-12-19: the HPC centre provides vLLM 0.35.0 as an Apptainer image with a module. Its wrapper listens on the node's network address without a key and takes no extra options, so worker/vllm-trial.sh runs the image directly (127.0.0.1, random key in the environment) and does the first step as a batch job with a scripted smoke test. Qwen4 needs vLLM 0.36.0 or newer according to the vLLM recipe, and its documented targets do not include Ampere GPUs; the trial starts with a Qwen3 coder model.
 
+* Issue: cpuExpertOffload has
+  * Spec: Investigate running the mixture-of-experts layers of the model on the GPU node's CPU and system memory while attention and the shared layers stay on the GPU, to free GPU memory for KV cache and so serve more concurrent sessions.
+  * Why: On one GPU, all active sessions share one KV cache: about 295k tokens for qwen4 FP8, an estimated 5 to 10 full agent sessions at once (from the HPC feasibility trial). The expert weights are most of the model but only a few billion parameters are active per token, so they suit the CPU better than the rest.
+  * Comment: Engines that do this split: KTransformers (attention on GPU, experts on CPU; fastest on CPUs with Intel AMX), llama.cpp and the ik_llama.cpp fork (--n-cpu-moe, or -ot to override where tensors go). vLLM's --cpu-offload-gb is a different thing: it streams weights over PCIe on every step and is much slower.
+  * Comment: To check first: (1) whether any of these engines supports qwen4 (its architecture is new: sparse attention, an n-gram table, a custom tokenizer; today it runs only in our vLLM image); (2) the GPU node's CPU type, cores, memory and memory bandwidth (scontrol show node). Expected limits: the gain is largest for one user and shrinks with many, since different tokens hit different experts and the CPU then reads far more memory per step, so the batched throughput that serves many students may drop; and a second engine to build, sandbox and maintain.
+  * Comment: Order (decided 2026-12-20): only after concurrent OpenCode sessions served by modlypass have been tested on a local network (Idea: researchViaGateway), so that the real number of active sessions and their context sizes are known and show whether more KV room is needed at all.
+
+* Issue: cpuExpertOffload relatesTo Issue: contextSize
+* Issue: cpuExpertOffload relatesTo Idea: vllmConcurrency
+* Issue: cpuExpertOffload requires Idea: researchViaGateway
 * Idea: ctx256kOneSlot hurts Goal: fairSharing
 * Idea: vllmPool helps Goal: fairSharing
 * Idea: qwen38Dense hurts Goal: fairSharing
