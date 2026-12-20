@@ -69,9 +69,28 @@ object Sandbox {
       List("PATH", "HOME", "USER", "LANG").flatMap(k => sys.env.get(k).map(k -> _)).toMap
     else Map.empty
 
-  /** Run scala-cli in `work` with a time limit. The bloop server is not used, so nothing keeps
-    * running after the call returns. */
+  /** Without network, the jars that the code in `work` declares (`//> using dep` / `test.dep`) must
+    * already be in the cache. So first compile a file holding only those directives
+    * (`Score.prefetchSource`), in the same sandbox but with network: this downloads exactly the
+    * declared jars and compiles or runs no model code. If the fetch fails (say, a version that does
+    * not exist), the real compile fails offline with its own error. */
+  def prefetch(sb: Sandbox, work: os.Path, timeoutS: Int): Unit = sb match {
+    case a: Apptainer if a.noNetwork =>
+      val sources = os.list(work).filter(p => os.isFile(p) && p.ext == "scala").map(os.read(_))
+      Score.prefetchSource(sources).foreach { src =>
+        val dir = os.temp.dir(prefix = "quality-prefetch-")
+        try {
+          os.write(dir / "Prefetch.test.scala", src)
+          run(a.copy(noNetwork = false), dir, Seq("compile", "--test", "--server=false", "."), timeoutS)
+        } finally os.remove.all(dir)
+      }
+    case _ => ()
+  }
+
+  /** Run scala-cli in `work` with a time limit, after fetching declared jars (`prefetch`). The
+    * bloop server is not used, so nothing keeps running after the call returns. */
   def run(sb: Sandbox, work: os.Path, args: Seq[String], timeoutS: Int, stdin: String = ""): Result = {
+    prefetch(sb, work, timeoutS)
     val (cmd, cwd) = command(sb, work, args)
     val t0 = System.nanoTime
     def elapsed = (System.nanoTime - t0) / 1e9

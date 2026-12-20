@@ -127,6 +127,31 @@ class ScoreTest extends munit.FunSuite {
     assert(at > 0.3 && at < 0.7, s"needle at $at")
   }
 
+  test("prefetchSource keeps only plain dependency directives and the Scala version") {
+    val answer =
+      """//> using scala 3.10.1
+        |//> using jvm 21
+        |//> using test.dep org.scalameta::munit:1.0.0
+        |//> using dep "com.lihaoyi::os-lib:0.11.4", com.lihaoyi::upickle:4.1.0
+        |//> using plugin com.evil::plugin:1.0
+        |//> using repository https://evil.example/repo
+        |//> using dep org.x::y:1.0,url=https://evil.example/y.jar
+        |class AnswerTest extends munit.FunSuite:
+        |  test("x")(assert(sys.props("user.home") != null))""".stripMargin
+    assertEquals(Score.prefetchSource(Seq(answer)), Some(
+      """//> using scala 3.10.1
+        |//> using test.dep org.scalameta::munit:1.0.0
+        |//> using dep com.lihaoyi::os-lib:0.11.4
+        |//> using dep com.lihaoyi::upickle:4.1.0
+        |""".stripMargin))
+    // no code ever reaches the prefetch file, and no source without dependencies needs one
+    assert(!Score.prefetchSource(Seq(answer)).get.contains("class"))
+    assertEquals(Score.prefetchSource(Seq("//> using scala 3.10.1\n@main def hi() = println(1)\n")), None)
+    // deps from several files (an answer and the hidden tests) are merged without duplicates
+    val two = Score.prefetchSource(Seq(answer, "//> using test.dep org.scalameta::munit:1.0.0\n")).get
+    assertEquals(two.linesIterator.count(_.contains("munit")), 1)
+  }
+
   test("Cli.parse reads values and flags") {
     assertEquals(Cli.parse(Seq("--out", "x", "--no-network", "--answers", "1")),
       Map("out" -> "x", "no-network" -> "true", "answers" -> "1"))

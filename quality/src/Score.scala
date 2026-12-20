@@ -19,6 +19,33 @@ object Score {
   def scalaPin(code: String): Option[String] =
     """(?m)^\s*//>\s*using\s+scala\s+"?([0-9][^\s"]*)"?""".r.findFirstMatchIn(code).map(_.group(1))
 
+  // ---- dependencies, fetched before model code runs without network ----
+
+  private val DepLine =
+    """^\s*//>\s*using\s+(test\.)?(?:dep|deps|dependency|dependencies)\s+(.+?)\s*$""".r
+  private val ScalaLine = """^\s*//>\s*using\s+scala\s+"?([0-9][0-9A-Za-z.\-]*)"?\s*$""".r
+  /** A plain coordinate: org, name and version, with : or :: (or :::), nothing else (no url=). */
+  private val Coordinate = """[A-Za-z0-9_.\-]+:{1,3}[A-Za-z0-9_.\-]+:{1,2}[A-Za-z0-9_.\-]+""".r
+
+  /** Pure: a source file with only the dependency directives of the given sources (and their Scala
+    * version), for fetching the declared jars with network while no model code is compiled or run.
+    * Only `dep` and `test.dep` lines with plain coordinates are kept; everything else is dropped
+    * (`plugin`, which would run code during compilation, `repository`, coordinates with `url=`).
+    * None if no source declares a dependency. */
+  def prefetchSource(sources: Seq[String]): Option[String] = {
+    val lines = sources.flatMap(_.linesIterator)
+    val deps = lines.flatMap {
+      case DepLine(test, values) =>
+        // a comma between values is a separator; a comma inside a value starts parameters
+        // (url=...), so such a value is dropped whole, not cut down to a plain coordinate
+        values.split("""\s+""").map(_.stripSuffix(",").stripPrefix("\"").stripSuffix("\""))
+          .filter(Coordinate.matches).map(c => s"//> using ${if test == null then "" else "test."}dep $c")
+      case _ => Nil
+    }.distinct
+    val scala = lines.collectFirst { case ScalaLine(v) => s"//> using scala $v" }
+    if deps.isEmpty then None else Some((scala.toList ++ deps).mkString("", "\n", "\n"))
+  }
+
   /** Pure: output lines without trailing spaces and without trailing empty lines. */
   def normalize(s: String): String =
     s.replace("\r\n", "\n").linesIterator.map(_.stripTrailing).toList.reverse.dropWhile(_.isEmpty).reverse.mkString("\n")
