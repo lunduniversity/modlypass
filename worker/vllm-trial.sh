@@ -16,6 +16,8 @@
 #                                                files, auto_map)? its revision; batch-invariant mode?
 #   worker/vllm-trial.sh pull-sandbox            the JDK image that sandboxes model-written code
 #   worker/vllm-trial.sh check <jobid>           rerun only the quality check of a job (a CPU job)
+#   worker/vllm-trial.sh warm <task set .scala>  fill the sandbox cache and test the sandbox (login
+#                                                node, about a minute, no GPU)
 #
 # Quality test (quality/ in this repository): QUALITY_TASKS=<file>.scala is a task set (its
 # directory holds the task files); THINKING=on|off; QUALITY_ARGS="--answers 1 --only C1,R3" for a
@@ -217,6 +219,12 @@ sandbox_opts() {
   if [[ "$(get SANDBOX_NETWORK off)" == on ]]; then warm_opts; else echo "$(warm_opts) --no-network"; fi
 }
 
+warm() {
+  local tasks="${1:?usage: warm <task set .scala>}"
+  # shellcheck disable=SC2046  # the options are words on purpose
+  quality "$(readlink -f "$tasks")" warm $(warm_opts)
+}
+
 check() {
   local jobid="${1:?usage: check <jobid>}" out tasks account
   out="$logdir/quality-$jobid"
@@ -330,6 +338,7 @@ case "${1:-}" in
   submit) shift; submit "$@" ;;
   inspect) shift; inspect "$@" ;;
   pull-sandbox) pull_sandbox ;;
+  warm) shift; warm "$@" ;;
   check) shift; check "$@" ;;
   _job) shift; job "$@" ;;
   _check) shift; _check "$@" ;;

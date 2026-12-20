@@ -15,6 +15,14 @@ object Sandbox {
   private val Ansi = "\u001b\\[[0-9;]*[A-Za-z]".r
   def stripAnsi(s: String): String = Ansi.replaceAllIn(s, "")
 
+  /** The JDK inside the eclipse-temurin image. Given to scala-cli as --java-home so that a
+    * `//> using jvm 21` directive does not make it download a JDK with coursier. */
+  val ImageJavaHome = "/opt/java/openjdk"
+
+  /** Pure: `--java-home` right after the scala-cli subcommand (args start with it). */
+  def withJavaHome(args: Seq[String]): Seq[String] =
+    args.take(1) ++ Seq("--java-home", ImageJavaHome) ++ args.drop(1)
+
   /** Pure: the full command line for running `scala-cli <args>` in `work`. */
   def command(sb: Sandbox, work: os.Path, args: Seq[String]): (cmd: Seq[String], cwd: os.Path) = sb match {
     case Direct(scalaCli) =>
@@ -33,7 +41,7 @@ object Sandbox {
           "--bind", s"$scalaCli:/opt/scala-cli:ro")
         ++ env.flatMap(e => Seq("--env", e))
         ++ Seq(sif, "/opt/scala-cli")
-        ++ args
+        ++ withJavaHome(args)
       (cmd = cmd, cwd = work)
   }
 

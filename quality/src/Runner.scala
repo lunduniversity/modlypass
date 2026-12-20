@@ -85,7 +85,7 @@ object Runner {
     saved("seed") = k
     saved("thinking") = cfg.thinking
     Answers.write(target, saved)
-    println(s"[quality] ${task.id} ${level.label} a$k ${saved.obj.get("error").fold("ok")(_ => "ERROR")}")
+    println(s"[quality] ${task.id} ${level.label} a$k ${saved.obj.get("error").fold("ok")(e => "ERROR " + e.str.take(300))}")
   }
 
   // ---- the multi-step tool loop ----

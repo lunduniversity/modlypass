@@ -7,7 +7,10 @@ import java.time.Duration
 /** A minimal client for an OpenAI-compatible chat API (vLLM serves one). The API key comes from
   * the environment, never from the command line. */
 class Llm(base: String, apiKey: String, model: String) {
-  private val http = HttpClient.newBuilder.connectTimeout(Duration.ofSeconds(10)).build
+  // HTTP/1.1: the default (HTTP/2) sends an h2c upgrade over plain http, which vLLM's uvicorn
+  // rejects with 400 Bad Request ("Unsupported upgrade request").
+  private val http = HttpClient.newBuilder.version(HttpClient.Version.HTTP_1_1)
+    .connectTimeout(Duration.ofSeconds(10)).build
 
   private def request(path: String, body: ujson.Value, timeoutS: Int): HttpRequest =
     HttpRequest.newBuilder(URI.create(base.stripSuffix("/") + path))

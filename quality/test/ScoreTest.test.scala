@@ -97,7 +97,7 @@ class ScoreTest extends munit.FunSuite {
     val sb = Sandbox.Apptainer("box.sif", "/bin/scala-cli", os.Path("/cache"), noNetwork = true)
     val (cmd, _) = Sandbox.command(sb, os.Path("/w"), Seq("run", "."))
     for flag <- List("--containall", "--no-home", "--cleanenv", "--network") do assert(cmd.contains(flag), flag)
-    assertEquals(cmd.takeRight(3), Seq("/opt/scala-cli", "run", "."))
+    assertEquals(cmd.takeRight(5), Seq("/opt/scala-cli", "run", "--java-home", Sandbox.ImageJavaHome, "."))
     assertEquals(Sandbox.seen(sb, os.Path("/w"), os.Path("/w/in0")), "/work/in0")
     assert(Sandbox.launchEnv(sb).keySet.subsetOf(Set("PATH", "HOME", "USER", "LANG")))
     assert(!Sandbox.launchEnv(sb).keys.exists(_.startsWith("APPTAINERENV")))
