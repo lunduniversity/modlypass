@@ -96,8 +96,13 @@ class ScoreTest extends munit.FunSuite {
   test("Sandbox command keeps home, environment and network out") {
     val sb = Sandbox.Apptainer("box.sif", "/bin/scala-cli", os.Path("/cache"), noNetwork = true)
     val (cmd, _) = Sandbox.command(sb, os.Path("/w"), Seq("run", "."))
-    for flag <- List("--containall", "--no-home", "--cleanenv", "--network") do assert(cmd.contains(flag), flag)
-    assertEquals(cmd.takeRight(5), Seq("/opt/scala-cli", "run", "--java-home", Sandbox.ImageJavaHome, "."))
+    for flag <- List("--containall", "--cleanenv", "--network") do assert(cmd.contains(flag), flag)
+    // home is the cache's own folder, never the user's
+    assertEquals(cmd(cmd.indexOf("--home") + 1), "/cache/home:/home/sandbox")
+    assert(!cmd.exists(_.startsWith("HOME=")))
+    // each answer builds in its own work folder, not a shared virtual project in the cache
+    assertEquals(cmd.takeRight(7),
+      Seq("/opt/scala-cli", "run", "--java-home", Sandbox.ImageJavaHome, "--workspace", "/work", "."))
     assertEquals(Sandbox.seen(sb, os.Path("/w"), os.Path("/w/in0")), "/work/in0")
     assert(Sandbox.launchEnv(sb).keySet.subsetOf(Set("PATH", "HOME", "USER", "LANG")))
     assert(!Sandbox.launchEnv(sb).keys.exists(_.startsWith("APPTAINERENV")))

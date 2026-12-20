@@ -19,9 +19,12 @@ object Sandbox {
     * `//> using jvm 21` directive does not make it download a JDK with coursier. */
   val ImageJavaHome = "/opt/java/openjdk"
 
-  /** Pure: `--java-home` right after the scala-cli subcommand (args start with it). */
+  /** Pure: options right after the scala-cli subcommand (args start with it). `--workspace /work`
+    * keeps .scala-build in the answer's own work folder: without it scala-cli builds in a
+    * "virtual project" under the shared cache, keyed by the path it sees, which is /work for
+    * every answer, so parallel answers overwrote each other's classes (smoke job 4667205). */
   def withJavaHome(args: Seq[String]): Seq[String] =
-    args.take(1) ++ Seq("--java-home", ImageJavaHome) ++ args.drop(1)
+    args.take(1) ++ Seq("--java-home", ImageJavaHome, "--workspace", "/work") ++ args.drop(1)
 
   /** Pure: the full command line for running `scala-cli <args>` in `work`. */
   def command(sb: Sandbox, work: os.Path, args: Seq[String]): (cmd: Seq[String], cwd: os.Path) = sb match {
@@ -32,10 +35,12 @@ object Sandbox {
       val env = Seq(
         "COURSIER_CACHE=/cache/coursier",
         "SCALA_CLI_HOME=/cache/scala-cli",
-        "HOME=/cache/home",
         "NO_COLOR=1",
       )
-      val cmd = Seq("apptainer", "exec", "--containall", "--no-home", "--cleanenv", "--writable-tmpfs")
+      // Apptainer refuses HOME in --env; --home mounts the cache's own empty home folder instead
+      // of the user's (so no ssh keys, settings or clones are visible).
+      val cmd = Seq("apptainer", "exec", "--containall", "--home", s"${cache / "home"}:/home/sandbox",
+        "--cleanenv", "--writable-tmpfs")
         ++ net
         ++ Seq("--pwd", "/work", "--bind", s"$work:/work", "--bind", s"$cache:/cache",
           "--bind", s"$scalaCli:/opt/scala-cli:ro")
