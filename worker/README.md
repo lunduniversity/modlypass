@@ -74,3 +74,8 @@ vllmIntegration): `probe` (what the image supports, free GPUs, storage), `downlo
 (weights, on the login node), `submit <name>` (a GPU job that serves the model on 127.0.0.1 with
 a random key, measures start time and speed, tests a tool call, and stops). Settings and
 details are in the script's header. Output in `~/.local/state/modlypass/`.
+
+With `QUALITY_TASKS=<task set>.scala` the job also runs the quality harness (`quality/`, see its
+README) against the server: answers with seeds, thinking on or off, and scores them, with
+model-written code only inside a sandbox image (`pull-sandbox`). `inspect <name>` shows whether a
+model folder needs `--trust-remote-code` (python files) and its revision.

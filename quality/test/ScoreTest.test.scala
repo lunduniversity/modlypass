@@ -1,0 +1,105 @@
+package quality
+
+class ScoreTest extends munit.FunSuite {
+  test("codeBlock takes the first block in the language, or any block only when asked") {
+    val text = "Intro\n```text\nnot code\n```\nThen\n```scala\n@main def a() = println(1)\n```\n```scala\nsecond\n```\n"
+    assertEquals(Answers.codeBlock(text, "scala"), Some("@main def a() = println(1)"))
+    assertEquals(Answers.codeBlock("```\nplain\n```", "scala"), None)
+    assertEquals(Answers.codeBlock("```\nplain\n```", "reqt", anyBlock = true), Some("plain"))
+    assertEquals(Answers.codeBlock("no blocks at all", "scala"), None)
+  }
+
+  test("styleFlags ignores comments and finds old syntax") {
+    assertEquals(Score.styleFlags("val x = 1 // null here is a comment"), Nil)
+    assertEquals(Score.styleFlags("if (x > 1) return null"), List("null", "return", "old-if"))
+    assertEquals(Score.styleFlags("@main def run(): Unit = ()"), List("main-named-main-or-run"))
+    assertEquals(Score.styleFlags("@main def runReport(): Unit = if x then 1 else 2"), Nil)
+  }
+
+  test("scalaPin reads the using directive") {
+    assertEquals(Score.scalaPin("//> using scala 3.10.1\n//> using jvm 21"), Some("3.10.1"))
+    assertEquals(Score.scalaPin("//> using scala \"3.3.4\""), Some("3.3.4"))
+    assertEquals(Score.scalaPin("object A"), None)
+  }
+
+  test("normalize drops trailing spaces and empty lines") {
+    assertEquals(Score.normalize("a  \r\nb\n\n\n"), "a\nb")
+  }
+
+  test("munitTotals sums suites and sees when nothing ran") {
+    val out = "Test run A finished: 0 failed, 0 ignored, 4 total, 0.1s\nTest run B finished: 1 failed, 0 ignored, 2 total"
+    assertEquals(Score.munitTotals(out), Some((total = 6, failed = 1)))
+    assertEquals(Score.munitTotals("Compilation failed"), None)
+  }
+
+  test("reqtCounts counts entities, helps to goals and target verifies goal") {
+    val model =
+      """Model(Rel(Ent(Stakeholder,"kim"),Has,Model(Ent(Goal,"calmChannels"),Ent(Goal,"quickAnswers"))),""" +
+        """Rel(Ent(Feature,"muteUser"),Helps,Model(Ent(Goal,"calmChannels"))),""" +
+        """Rel(Ent(Feature,"Delete Msg"),Requires,Model(Ent(Feature,"muteUser"))),""" +
+        """Rel(Ent(Target,"twoSeconds"),Verifies,Model(Ent(Goal,"quickAnswers"))))"""
+    val n = Score.reqtCounts(model)
+    assertEquals((n.stakeholders, n.goals, n.features, n.featuresHelpingGoal, n.targetVerifiesGoal), (1, 2, 2, 1, 1))
+    assertEqualsDouble(n.helpsShare, 0.5, 1e-9)
+    assertEqualsDouble(n.camelShare, 5.0 / 6, 1e-9) // "Delete Msg" is not camelCase
+  }
+
+  val fs = List(
+    PlanFeature("A", "login", 3, List(5, 4), Nil),
+    PlanFeature("B", "post message", 5, List(9, 8), List("A")),
+    PlanFeature("C", "delete own message", 2, List(6, 7), List("B")),
+    PlanFeature("D", "notifications", 3, List(4, 6), List("B")),
+    PlanFeature("E", "usage statistics", 4, List(2, 5), Nil),
+    PlanFeature("F", "calendar link", 5, List(7, 3), Nil),
+  )
+
+  test("extractPlan reads inline release lines, the last ones winning") {
+    val text =
+      """Release 1 could be A and B first.
+        |Final plan:
+        |**Release 1 (cost 10):** A (login), B (post message), C (delete own message)
+        |**Release 2 (cost 8):** D (notifications), F (calendar link)
+        |Deferred: E (usage statistics)""".stripMargin
+    assertEquals(Score.extractPlan(text, fs, 2), List(List("A", "B", "C"), List("D", "F")))
+  }
+
+  test("extractPlan reads bullet lists under release headings") {
+    val text = "## Release 1\n- Login\n- Post message\n- Delete own message\n\n## Release 2\n- Notifications\n- Calendar link\n"
+    assertEquals(Score.extractPlan(text, fs, 2), List(List("A", "B", "C"), List("D", "F")))
+  }
+
+  test("scorePlan checks capacity, dependencies and value") {
+    val good = Score.scorePlan(List(List("A", "B", "C"), List("D", "F")), fs, 10, 29.5)
+    assertEquals((good.capacityOk, good.depsOk, good.disjoint), (true, true, true))
+    assertEqualsDouble(good.share, 1.0, 1e-9)
+    val bad = Score.scorePlan(List(List("B", "C", "D"), List("A", "F")), fs, 10, 29.5) // B before A
+    assertEquals((bad.capacityOk, bad.depsOk), (true, false))
+    val over = Score.scorePlan(List(List("A", "B", "D"), List("C", "E", "F")), fs, 10, 29.5)
+    assertEquals(over.capacityOk, false)
+  }
+
+  test("corpusText cycles files, cuts to size and puts the needle at the depth") {
+    val (text, first) = Runner.corpusText(List("a.md" -> "x" * 50, "b.md" -> "y" * 50), 400, "NEEDLE", 0.5)
+    assertEquals(first, "a.md")
+    assert(text.contains("NEEDLE"))
+    assert(text.length <= 400 + "NEEDLE\n".length)
+    val at = text.indexOf("NEEDLE").toDouble / text.length
+    assert(at > 0.3 && at < 0.7, s"needle at $at")
+  }
+
+  test("Cli.parse reads values and flags") {
+    assertEquals(Cli.parse(Seq("--out", "x", "--no-network", "--answers", "1")),
+      Map("out" -> "x", "no-network" -> "true", "answers" -> "1"))
+    assertEquals(Cli.parse(Seq("--sif", "a.sif", "--no-network")), Map("sif" -> "a.sif", "no-network" -> "true"))
+  }
+
+  test("Sandbox command keeps home, environment and network out") {
+    val sb = Sandbox.Apptainer("box.sif", "/bin/scala-cli", os.Path("/cache"), noNetwork = true)
+    val (cmd, _) = Sandbox.command(sb, os.Path("/w"), Seq("run", "."))
+    for flag <- List("--containall", "--no-home", "--cleanenv", "--network") do assert(cmd.contains(flag), flag)
+    assertEquals(cmd.takeRight(3), Seq("/opt/scala-cli", "run", "."))
+    assertEquals(Sandbox.seen(sb, os.Path("/w"), os.Path("/w/in0")), "/work/in0")
+    assert(Sandbox.launchEnv(sb).keySet.subsetOf(Set("PATH", "HOME", "USER", "LANG")))
+    assert(!Sandbox.launchEnv(sb).keys.exists(_.startsWith("APPTAINERENV")))
+  }
+}

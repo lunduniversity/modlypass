@@ -11,7 +11,15 @@
 #   worker/vllm-trial.sh submit <name> [vllm serve options...]
 #                                                a GPU job: serve $VLLM_MODELS/<name>, run a smoke
 #                                                test (start time, speed, tool call, 8 in parallel),
-#                                                then stop
+#                                                then the quality test if QUALITY_TASKS is set, then stop
+#   worker/vllm-trial.sh inspect <name>          does the model need --trust-remote-code (python
+#                                                files, auto_map)? its revision; batch-invariant mode?
+#   worker/vllm-trial.sh pull-sandbox            the JDK image that sandboxes model-written code
+#   worker/vllm-trial.sh check <jobid>           rerun only the quality check of a job (a CPU job)
+#
+# Quality test (quality/ in this repository): QUALITY_TASKS=<file>.scala is a task set (its
+# directory holds the task files); THINKING=on|off; QUALITY_ARGS="--answers 1 --only C1,R3" for a
+# smoke run. Model-written code runs only in the sandbox image (no home, no environment).
 #
 # Settings: ~/.config/modlypass/settings.conf (KEY=value lines), or environment variables:
 #   ACCOUNTNAME=<account>        Slurm account (see: projinfo), required by submit
@@ -20,12 +28,15 @@
 #   VLLM_IMAGES=<dir>            where pull puts images; default: beside $VLLM_MODELS, in images/
 #   VLLM_MODELS=$HOME/models     model weights (better: project storage)
 #   VLLM_CACHE=$HOME/vllm_cache  vLLM's own cache (compiled kernels, CUDA graphs)
-#   PARTITION=gpua40  TIME=0:45:00  MAX_MODEL_LEN=65536  TOOL_PARSER=qwen3_coder  GPU_UTIL=0.92
+#   PARTITION=gpua40  TIME=0:45:00 (2:00:00 with QUALITY_TASKS)  MAX_MODEL_LEN=65536
+#   TOOL_PARSER=qwen3_coder  GPU_UTIL=0.92
+#   SANDBOX_SIF=$VLLM_IMAGES/temurin-21-jdk.sif   QUALITY_CACHE=$VLLM_CACHE/quality
 #
 # The server listens on 127.0.0.1 only, with a random API key passed in the environment (not
 # on the command line, which other users of a shared node can see with ps). The image's own
 # wrapper listens on the node's network address without a key, so it is not used here.
-# Output: ~/.local/state/modlypass/ (probe.txt, vllm-trial-<jobid>.log)
+# Output: ~/.local/state/modlypass/ (probe.txt, vllm-trial-<jobid>.log, quality-<jobid>/ with
+# report.md, scores.tsv, judge.md, answers/)
 set -euo pipefail
 
 conf="${MODLYPASS_SETTINGS:-$HOME/.config/modlypass/settings.conf}"
@@ -41,6 +52,9 @@ cache="$(get VLLM_CACHE "$HOME/vllm_cache")"
 images="$(get VLLM_IMAGES "$(dirname "$models")/images")"
 logdir="${XDG_STATE_HOME:-$HOME/.local/state}/modlypass"
 mkdir -p "$logdir"
+repo="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+sandbox_sif="$(get SANDBOX_SIF "$images/temurin-21-jdk.sif")"
+qcache="$(get QUALITY_CACHE "$cache/quality")"
 
 # The module only puts its directories on PATH and sets VLLM_VERSION; the image lies beside them.
 find_sif() {
@@ -123,21 +137,91 @@ pull() {
   echo "[vllm-trial] use it: VLLM_SIF=$sif worker/vllm-trial.sh submit <name> [vllm serve options...]"
 }
 
+pull_sandbox() {
+  local sif="$sandbox_sif"
+  mkdir -p "$(dirname "$sif")" "$cache/apptainer/cache" "$cache/apptainer/tmp"
+  if [[ -f "$sif" ]]; then echo "[vllm-trial] $sif exists"; else
+    APPTAINER_CACHEDIR="$cache/apptainer/cache" APPTAINER_TMPDIR="$cache/apptainer/tmp" \
+      apptainer pull "$sif" docker://eclipse-temurin:21-jdk
+  fi
+  ls -lh "$sif"
+  apptainer exec --containall --no-home --cleanenv "$sif" java -version
+}
+
+# What the model folder asks of vLLM: python files run only with --trust-remote-code.
+inspect() {
+  local name="${1:?usage: inspect <name under $VLLM_MODELS>}" dir sif
+  dir="$models/$name"
+  [[ -d "$dir" ]] || { echo "[vllm-trial] no $dir" >&2; exit 1; }
+  echo "== python files in $dir (run by --trust-remote-code)"
+  find "$dir" -name '*.py' -not -path '*/.cache/*' -printf '%P  %s bytes\n' | sort
+  echo "== auto_map in config files (remote code entry points)"
+  grep -l '"auto_map"' "$dir"/*.json 2>/dev/null || echo "(none)"
+  echo "== revision"; revision "$dir"
+  sif="$(find_sif)"
+  echo "== batch-invariant mode in $sif"
+  # shellcheck disable=SC2016  # expands inside the container, on purpose
+  timeout 300 apptainer exec "$sif" bash -c '
+    d="$(python3 -c "import importlib.util as u; print(u.find_spec(\"vllm\").submodule_search_locations[0])")"
+    grep -ho "VLLM_BATCH_INVARIANT[A-Z_]*" "$d/envs.py" | sort -u || echo "(no VLLM_BATCH_INVARIANT in envs.py)"
+  ' || echo "(container check failed)"
+}
+
+# The Hugging Face commit a model folder was downloaded at (hf download keeps it in .cache).
+revision() {
+  local m; m="$(find "$1/.cache/huggingface/download" -name '*.metadata' -print -quit 2>/dev/null || true)"
+  if [[ -n "$m" ]]; then echo "commit $(head -n 1 "$m")"; else echo "(unknown: no download metadata)"; fi
+}
+
 submit() {
   local name="${1:?usage: submit <name under $VLLM_MODELS> [vllm serve options...]}"; shift
   [[ -d "$models/$name" ]] || { echo "[vllm-trial] no $models/$name; run download first" >&2; exit 1; }
-  local account sif jobid
+  local account sif jobid tasks time
   account="$(get ACCOUNTNAME "")"
   [[ -n "$account" ]] || { echo "[vllm-trial] no ACCOUNTNAME; put it in $conf (see: projinfo)" >&2; exit 1; }
   sif="$(find_sif)"
+  tasks="$(get QUALITY_TASKS "")"
+  time="$(get TIME 0:45:00)"
+  if [[ -n "$tasks" ]]; then
+    tasks="$(readlink -f "$tasks")"
+    [[ -f "$tasks" ]] || { echo "[vllm-trial] no task set $tasks" >&2; exit 1; }
+    [[ -f "$sandbox_sif" ]] || { echo "[vllm-trial] no sandbox image; run: $0 pull-sandbox" >&2; exit 1; }
+    time="$(get TIME 2:00:00)"
+  fi
   mkdir -p "$cache"
-  jobid="$(sbatch --parsable -A "$account" -p "$(get PARTITION gpua40)" --gres=gpu:1 -N 1 -n 1 --cpus-per-task=8 \
-    -t "$(get TIME 0:45:00)" -J modlypass-vllm-trial --output="$logdir/vllm-trial-%j.log" \
+  # sbatch passes the environment on (--export=ALL is the default); --export=... would split on commas
+  jobid="$(QUALITY_TASKS="$tasks" THINKING="$(get THINKING off)" QUALITY_ARGS="$(get QUALITY_ARGS "")" \
+    sbatch --parsable -A "$account" -p "$(get PARTITION gpua40)" --gres=gpu:1 -N 1 -n 1 --cpus-per-task=8 \
+    -t "$time" -J modlypass-vllm-trial --output="$logdir/vllm-trial-%j.log" \
     "$0" _job "$sif" "$models" "$cache" "$name" "$(get TOOL_PARSER qwen3_coder)" \
     "$(get MAX_MODEL_LEN 65536)" "$(get GPU_UTIL 0.92)" "$@")"
   jobid="${jobid%%;*}"
   echo "Submitted batch job $jobid"
   echo "follow: tail -f $logdir/vllm-trial-$jobid.log   queue: squeue -u $USER   stop: scancel $jobid"
+}
+
+# scala-cli with the quality harness and a task set; the API key, if any, in the environment.
+quality() {
+  local tasks="$1"; shift
+  scala-cli run "$repo/quality" "$tasks" -- "$@"
+}
+
+sandbox_opts() { echo "--sif $sandbox_sif --cache $qcache --tt $(command -v tt || echo "$HOME/.genscalator/bin/tt")"; }
+
+check() {
+  local jobid="${1:?usage: check <jobid>}" out tasks account
+  out="$logdir/quality-$jobid"
+  [[ -f "$out/task-set.txt" ]] || { echo "[vllm-trial] no $out/task-set.txt" >&2; exit 1; }
+  tasks="$(cat "$out/task-set.txt")"
+  account="$(get ACCOUNTNAME "")"
+  sbatch -A "$account" -n 1 --cpus-per-task=4 -t 1:00:00 -J modlypass-quality-check \
+    --output="$logdir/quality-check-$jobid-%j.log" "$0" _check "$tasks" "$out"
+}
+
+_check() {
+  local tasks="$1" out="$2"
+  # shellcheck disable=SC2046  # the options are words on purpose
+  quality "$tasks" check --tasks "$(dirname "$tasks")" --out "$out" $(sandbox_opts)
 }
 
 # ---- the batch job ----
@@ -203,7 +287,31 @@ job() {
   for ((i = 0; i < n; i++)); do k="$(tokens "$(cat "$out/$i")")"; sum=$(( sum + ${k:-0} )); done
   echo "== SPEED ($n in parallel): $sum tokens in $(since "$t") s"
   rm -rf "$out"
+  echo "== MODEL REVISION: $(revision "$models/$name")"
+  if [[ -n "${QUALITY_TASKS:-}" ]]; then quality_job "$name" "$base"; fi
   echo "== DONE"
+}
+
+# The quality test against the running server. Model-written code runs only in the sandbox.
+quality_job() {
+  local name="$1" base="$2" out t
+  out="$logdir/quality-$SLURM_JOB_ID"
+  mkdir -p "$out"
+  echo "$QUALITY_TASKS" >"$out/task-set.txt"
+  echo "== QUALITY: $QUALITY_TASKS, thinking $THINKING, args: ${QUALITY_ARGS:-none}, out: $out"
+  t="$(now)"
+  # shellcheck disable=SC2046  # the options are words on purpose
+  quality "$QUALITY_TASKS" warm $(sandbox_opts) || echo "== QUALITY: warm FAILED"
+  echo "== QUALITY WARM in $(since "$t") s"
+  t="$(now)"
+  # shellcheck disable=SC2046,SC2086  # the options are words on purpose
+  VLLM_API_KEY="$APPTAINERENV_VLLM_API_KEY" quality "$QUALITY_TASKS" run --tasks "$(dirname "$QUALITY_TASKS")" \
+    --out "$out" --label "$name-thinking-$THINKING" --url "$base" --model "$name" --thinking "$THINKING" \
+    --corpus "$repo" $(sandbox_opts) ${QUALITY_ARGS:-} || echo "== QUALITY: run FAILED"
+  echo "== QUALITY RUN in $(since "$t") s"
+  t="$(now)"
+  _check "$QUALITY_TASKS" "$out" || echo "== QUALITY: check FAILED"
+  echo "== QUALITY CHECK in $(since "$t") s; report: $out/report.md"
 }
 
 case "${1:-}" in
@@ -211,6 +319,10 @@ case "${1:-}" in
   download) shift; download "$@" ;;
   pull) shift; pull "$@" ;;
   submit) shift; submit "$@" ;;
+  inspect) shift; inspect "$@" ;;
+  pull-sandbox) pull_sandbox ;;
+  check) shift; check "$@" ;;
   _job) shift; job "$@" ;;
-  *) sed -n '2,23p' "$0"; exit 1 ;;
+  _check) shift; _check "$@" ;;
+  *) sed -n '2,33p' "$0"; exit 1 ;;
 esac
