@@ -53,7 +53,10 @@ cache="$(get VLLM_CACHE "$HOME/vllm_cache")"
 images="$(get VLLM_IMAGES "$(dirname "$models")/images")"
 logdir="${XDG_STATE_HOME:-$HOME/.local/state}/modlypass"
 mkdir -p "$logdir"
-repo="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+# In a batch job $0 is Slurm's copy of this script in its spool directory, so the repository is
+# found on the submit side and passed on in the environment (sbatch exports it).
+repo="${MODLYPASS_REPO:-$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)}"
+export MODLYPASS_REPO="$repo"
 sandbox_sif="$(get SANDBOX_SIF "$images/temurin-21-jdk.sif")"
 qcache="$(get QUALITY_CACHE "$cache/quality")"
 
