@@ -31,6 +31,7 @@
 #   PARTITION=gpua40  TIME=0:45:00 (2:00:00 with QUALITY_TASKS)  MAX_MODEL_LEN=65536
 #   TOOL_PARSER=qwen3_coder  GPU_UTIL=0.92
 #   SANDBOX_SIF=$VLLM_IMAGES/temurin-21-jdk.sif   QUALITY_CACHE=$VLLM_CACHE/quality
+#   SANDBOX_NETWORK=off          model-written code runs with no network; on = allow it
 #
 # The server listens on 127.0.0.1 only, with a random API key passed in the environment (not
 # on the command line, which other users of a shared node can see with ps). The image's own
@@ -206,7 +207,12 @@ quality() {
   scala-cli run "$repo/quality" "$tasks" -- "$@"
 }
 
-sandbox_opts() { echo "--sif $sandbox_sif --cache $qcache --tt $(command -v tt || echo "$HOME/.genscalator/bin/tt")"; }
+# warm fills the sandbox's dependency cache, so it keeps the network; run and check (model-written
+# code) get none unless SANDBOX_NETWORK=on (if the site's Apptainer refuses --network none).
+warm_opts() { echo "--sif $sandbox_sif --cache $qcache --tt $(command -v tt || echo "$HOME/.genscalator/bin/tt")"; }
+sandbox_opts() {
+  if [[ "$(get SANDBOX_NETWORK off)" == on ]]; then warm_opts; else echo "$(warm_opts) --no-network"; fi
+}
 
 check() {
   local jobid="${1:?usage: check <jobid>}" out tasks account
@@ -301,7 +307,7 @@ quality_job() {
   echo "== QUALITY: $QUALITY_TASKS, thinking $THINKING, args: ${QUALITY_ARGS:-none}, out: $out"
   t="$(now)"
   # shellcheck disable=SC2046  # the options are words on purpose
-  quality "$QUALITY_TASKS" warm $(sandbox_opts) || echo "== QUALITY: warm FAILED"
+  quality "$QUALITY_TASKS" warm $(warm_opts) || echo "== QUALITY: warm FAILED"
   echo "== QUALITY WARM in $(since "$t") s"
   t="$(now)"
   # shellcheck disable=SC2046,SC2086  # the options are words on purpose
