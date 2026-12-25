@@ -173,4 +173,39 @@ class WorkerTest extends munit.FunSuite {
     val h = helloFor(Settings(model = "m:1"), "node01", "A40")
     assertEquals((h.protocol, h.model, h.node, h.gpu, h.slots), (Protocol.Version, "m:1", "node01", "A40", 1))
   }
+
+  test("--slots: how many requests at once, sent in hello") {
+    assertEquals(helloFor(parseArgs(Seq("--slots", "16")).toOption.get, "n", "g").slots, 16)
+    for bad <- List("0", "65", "x") do assert(parseArgs(Seq("--slots", bad)).left.exists(_.contains("--slots")))
+  }
+
+  val vllmFlags = Seq("--engine", "vllm", "--vllm-sif", "/i/v.sif", "--vllm-model", "/m/Q", "--model", "Q")
+
+  test("--engine vllm needs an image and a model, and stays on loopback") {
+    assertEquals(parseArgs(Nil).toOption.get.engine, Engine.Ollama)
+    assert(parseArgs(Seq("--engine", "tgi")).left.exists(_.contains("--engine")))
+    assert(parseArgs(vllmFlags).flatMap(checkCombination).isRight)
+    assert(parseArgs(Seq("--engine", "vllm")).flatMap(checkCombination).left.exists(_.contains("--vllm-sif")))
+    assert(parseArgs(vllmFlags ++ Seq("--bind", "0.0.0.0")).flatMap(checkCombination).left.exists(_.contains("127.0.0.1")))
+  }
+
+  test("the vllm command: loopback, context cap, extra options, and never the key") {
+    val s = parseArgs(vllmFlags ++ Seq("--ctx", "65536", "--port", "12000",
+      "--vllm-args", "--tool-call-parser qwen4  --kv-cache-dtype fp8")).toOption.get
+    val cmd = vllmCommand(s, s.vllm.sif.get, s.vllm.modelDir.get)
+    def after(flag: String) = cmd(cmd.indexOf(flag) + 1)
+    assertEquals((after("--host"), after("--port"), after("--max-model-len"), after("--served-model-name")),
+      ("127.0.0.1", "12000", "65536", "Q"))
+    assertEquals(cmd.takeRight(4), Seq("--tool-call-parser", "qwen4", "--kv-cache-dtype", "fp8"))
+    assert(cmd.contains("/m/Q:/model:ro"))
+    assert(!cmd.exists(_.toLowerCase.contains("key")))
+    assertEquals(vllmEnv("secret")("APPTAINERENV_VLLM_API_KEY"), "secret")
+  }
+
+  test("servesModel reads an OpenAI model list") {
+    val reply = """{"object":"list","data":[{"id":"Q"}]}"""
+    assertEquals(servesModel(reply, "Q"), Right(true))
+    assertEquals(servesModel(reply, "R"), Right(false))
+    assert(servesModel("nope", "Q").isLeft)
+  }
 }

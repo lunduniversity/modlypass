@@ -241,6 +241,7 @@ Open questions we investigate with measurements before anything is decided. We a
   * Comment: Sketch 2026-12-14. The gateway relays /v1/* unchanged and vLLM serves the same /v1/chat/completions and /v1/models, so protocol, gateway and client settings stay almost as they are. The Ollama-specific parts are all in the worker: starting ollama serve with OLLAMA_* settings, the model check (/api/tags), the GPU check (/api/ps), the start wait (/api/version), the preload (/api/generate with keep_alive), and the Ollama module in the job scripts.
   * Idea: engineOption has
     * Spec: A worker option --engine ollama|vllm. For vLLM: start vllm serve with the model, bound to 127.0.0.1, a random --api-key that the worker sends on each request, --max-model-len and --gpu-memory-utilization; health via /health and /v1/models; no preload, since vLLM loads the model at start. The job scripts load a vLLM module (or the official image via Apptainer).
+    * Comment: Built 2026-12-25: --engine vllm (Apptainer image, random key in the environment, /health), and --slots N, sent in hello, so the gateway sends N requests at once (it was always 1). The most tokens per request is vLLM's --max-model-len (the worker's --ctx); a cap in the gateway is not built. Not yet run on a GPU node.
   * Idea: vllmToolParser has
     * Spec: Start vLLM with --enable-auto-tool-choice --tool-call-parser qwen3_coder and test file edits first, since edits fail with Ollama (Issue: toolCallParsing, Idea: vllmParsers).
   * Idea: vllmModelFormat has

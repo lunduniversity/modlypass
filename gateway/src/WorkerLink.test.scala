@@ -105,6 +105,28 @@ class WorkerLinkTest extends munit.FunSuite {
       w.stop(); gw.stop(); model.stop()
   }
 
+  test("the model server's key goes with each request, and several slots run at the same time") {
+    val keys = java.util.concurrent.ConcurrentLinkedQueue[String]()
+    val together = java.util.concurrent.CyclicBarrier(3) // opens only when three requests are in progress at once
+    val model = Server.start("127.0.0.1", 0, Seq((prefix = "/v1/chat/completions", handler = ex =>
+      keys.add(ex.header("Authorization").getOrElse("none"))
+      together.await(10, java.util.concurrent.TimeUnit.SECONDS)
+      ex.respond(200, "application/json", "{}"))))
+    val (gw, _) = startGateway()
+    val threeSlots = ToGateway.Hello(Protocol.Version, "m:1", "node01", "test gpu", 3).asInstanceOf[ToGateway.Hello]
+    val w = WorkerLink.start(WorkerLink.Config(URI.create(s"ws://127.0.0.1:${gw.port}/modlypass/worker"), Some(workerKey),
+      s"http://127.0.0.1:${model.port}", threeSlots, backendKey = Some("k1")), line => println(s"[worker] $line"))
+    try
+      assert(awaitTrue(5.seconds)(w.workerId.isDefined))
+      val codes = java.util.concurrent.ConcurrentLinkedQueue[Int]()
+      val clients = List.fill(3)(Thread.ofVirtual().start(() => codes.add(chat(gw.port).statusCode())))
+      clients.foreach(_.join())
+      assertEquals(codes.toArray.toList, List[Any](200, 200, 200))
+      assertEquals(keys.toArray.toList, List[Any]("Bearer k1", "Bearer k1", "Bearer k1"))
+    finally
+      w.stop(); gw.stop(); model.stop()
+  }
+
   test("a model server that is down gives 502") {
     val model = FakeModel()
     model.stop()

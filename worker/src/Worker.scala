@@ -1,6 +1,7 @@
-// modlypass worker: starts an Ollama model server on an HPC GPU node and checks that it really runs
-// on the GPU. Run it inside a Slurm job AFTER `module load ollama/...` (module is a shell function,
-// so it cannot be called from here). With --gateway (or GATEWAY_URL in the settings file) it then
+// modlypass worker: starts a model server on an HPC GPU node: Ollama (default; it also checks that
+// the model really is on the GPU), or vLLM from an Apptainer image (--engine vllm). With Ollama, run
+// it inside a Slurm job AFTER `module load ollama/...` (module is a shell function, so it cannot be
+// called from here). With --gateway (or GATEWAY_URL in the settings file) it then
 // connects out to the gateway over WebSocket (PROTOCOL.md, common/src/WorkerLink.scala); without
 // it, it prints the SSH tunnel command as in iterations 0 and 1. With --attach it uses a model
 // server that already runs instead of starting one.
@@ -28,6 +29,18 @@ object Worker {
   def stateDir: os.Path =
     sys.env.get("XDG_STATE_HOME").filter(_.startsWith("/")).map(os.Path(_)).getOrElse(os.home / ".local" / "state") / "modlypass"
 
+  /** The model server the worker starts. */
+  enum Engine { case Ollama, Vllm }
+
+  /** What only the vLLM engine needs (PRD: Idea engineOption). `modelDir` holds the weights; the
+    * model name users see is Settings.model. */
+  case class Vllm(
+    sif: Option[os.Path] = None,
+    modelDir: Option[os.Path] = None,
+    cacheDir: os.Path = os.home / "vllm_cache",
+    args: List[String] = Nil // passed on to `vllm serve` as they are
+  )
+
   case class Settings(
     bind: Host = "127.0.0.1",
     port: Port = 11500,
@@ -41,7 +54,10 @@ object Worker {
     warmUpTokens: Int = 4000,
     gateway: Option[String] = None,
     keyFile: os.Path = os.home / ".config" / "modlypass" / "worker-key",
-    attach: Option[String] = None
+    attach: Option[String] = None,
+    slots: Int = 1,
+    engine: Engine = Engine.Ollama,
+    vllm: Vllm = Vllm()
   )
 
   /** One settings file shared by all modlypass parts (KEY=value lines). */
@@ -63,7 +79,14 @@ object Worker {
       |                     without it the worker prints an SSH tunnel command instead
       |  --key-file FILE    worker key, readable by you only (default ~/.config/modlypass/worker-key; settings: WORKER_KEY_FILE)
       |  --attach URL       use a model server that already runs, e.g. http://127.0.0.1:11434,
-      |                     instead of starting Ollama on a GPU (needs --gateway)""".stripMargin
+      |                     instead of starting Ollama on a GPU (needs --gateway)
+      |  --slots N          how many requests the gateway may send at once (default 1; for vLLM e.g. 16)
+      |  --engine NAME      ollama (default) or vllm
+      |with --engine vllm (then --model is the name users see, --ctx the most tokens per request):
+      |  --vllm-sif FILE    the Apptainer image
+      |  --vllm-model DIR   the model's weights
+      |  --vllm-cache DIR   vLLM's cache (default ~/vllm_cache)
+      |  --vllm-args ARGS   more options for vllm serve, in one string, separated by spaces""".stripMargin
 
   // ---------- pure core ----------
 
@@ -100,7 +123,21 @@ object Worker {
       case "--gateway" => LinkRules.checkGatewayUrl(value).map(u => s.copy(gateway = Some(u)))
       case "--key-file" => Right(s.copy(keyFile = os.Path(value, os.pwd)))
       case "--attach" => checkAttachUrl(value).map(u => s.copy(attach = Some(u)))
+      case "--slots" =>
+        value.toIntOption.filter(n => n >= 1 && n <= MaxSlots)
+          .toRight(s"--slots must be a number in 1..$MaxSlots, got $value")
+          .map(n => s.copy(slots = n))
+      case "--engine" =>
+        Engine.values.find(_.toString.toLowerCase == value)
+          .toRight(s"--engine must be ollama or vllm, got $value")
+          .map(e => s.copy(engine = e))
+      case "--vllm-sif" => Right(s.copy(vllm = s.vllm.copy(sif = Some(os.Path(value, os.pwd)))))
+      case "--vllm-model" => Right(s.copy(vllm = s.vllm.copy(modelDir = Some(os.Path(value, os.pwd)))))
+      case "--vllm-cache" => Right(s.copy(vllm = s.vllm.copy(cacheDir = os.Path(value, os.pwd))))
+      case "--vllm-args" => Right(s.copy(vllm = s.vllm.copy(args = value.split("\\s+").filter(_.nonEmpty).toList)))
       case other => Left(s"unknown option $other\n$usage")
+
+  val MaxSlots = 64
 
   /** What to do when the worker has no key: the gateway refuses every worker without one. */
   def missingKeyHint(keyFile: os.Path): String =
@@ -127,13 +164,17 @@ object Worker {
   /** Arguments that only make sense together. */
   def checkCombination(s: Settings): Either[String, Settings] =
     if s.attach.isDefined && s.gateway.isEmpty then Left("--attach needs --gateway (or GATEWAY_URL)")
+    else if s.engine == Engine.Vllm && s.attach.isEmpty && (s.vllm.sif.isEmpty || s.vllm.modelDir.isEmpty) then
+      Left("--engine vllm needs --vllm-sif and --vllm-model")
+    else if s.engine == Engine.Vllm && s.bind != "127.0.0.1" then
+      Left("--engine vllm listens on 127.0.0.1 only")
     else Right(s)
 
-  /** The hello this worker sends (PROTOCOL.md). One slot: Ollama runs one request at a time
-    * unless OLLAMA_NUM_PARALLEL says otherwise (PRD: ollamaTuning, iteration 3).
+  /** The hello this worker sends (PROTOCOL.md). One slot by default: Ollama runs one request at a
+    * time unless OLLAMA_NUM_PARALLEL says otherwise; vLLM batches many, so give it more (--slots).
     */
   def helloFor(s: Settings, node: Host, gpu: String): Protocol.ToGateway.Hello =
-    Protocol.ToGateway.Hello(Protocol.Version, s.model, node, gpu, 1).asInstanceOf[Protocol.ToGateway.Hello]
+    Protocol.ToGateway.Hello(Protocol.Version, s.model, node, gpu, s.slots).asInstanceOf[Protocol.ToGateway.Hello]
 
   /** Environment for `ollama serve`. OLLAMA_HOST decides both bind address and port. */
   def ollamaEnv(s: Settings): Map[String, String] = Map(
@@ -142,6 +183,27 @@ object Worker {
     "OLLAMA_CONTEXT_LENGTH" -> s.contextLength.toString,
     "OLLAMA_KEEP_ALIVE" -> s.keepAlive
   )
+
+  /** The command that starts vLLM. The API key is not here: other users of a shared node can see
+    * command lines with ps, so it goes in the environment (vllmEnv). */
+  def vllmCommand(s: Settings, sif: os.Path, modelDir: os.Path): Seq[String] =
+    Seq("apptainer", "exec", "--nv", "--bind", s"${s.vllm.cacheDir}:/cache", "--bind", s"$modelDir:/model:ro", sif.toString,
+      "vllm", "serve", "/model", "--served-model-name", s.model, "--host", "127.0.0.1", "--port", s.port.toString,
+      "--max-model-len", s.contextLength.toString, "--enable-prefix-caching", "--enable-auto-tool-choice")
+      ++ s.vllm.args
+
+  /** Apptainer passes APPTAINERENV_X into the container as X. */
+  def vllmEnv(apiKey: String): Map[String, String] = Map(
+    "APPTAINERENV_VLLM_API_KEY" -> apiKey,
+    "APPTAINERENV_HF_HOME" -> "/cache/hf",
+    "APPTAINERENV_HF_HUB_OFFLINE" -> "1",
+    "APPTAINERENV_VLLM_CACHE_ROOT" -> "/cache/vllm"
+  )
+
+  /** Is `model` among the models in an OpenAI /v1/models reply? */
+  def servesModel(modelsJson: String, model: ModelName): Either[String, Boolean] =
+    try Right(ujson.read(modelsJson)("data").arr.exists(_("id").str == model))
+    catch case e: Exception => Left(s"unparseable /v1/models reply: ${e.getMessage}")
 
   /** Ollama names without a tag mean `:latest`. */
   def sameModel(a: ModelName, b: ModelName): Boolean =
@@ -250,7 +312,8 @@ object Worker {
 
   /** Connect out to the gateway and relay to `backend`. Returns the running link. */
   private def connectOut(s: Settings, gatewayUrl: String, backend: String, node: Host, gpu: String,
-      status: () => Protocol.ToGateway.Status = () => new Protocol.ToGateway.Status()): WorkerLink.Running =
+      status: () => Protocol.ToGateway.Status = () => new Protocol.ToGateway.Status(),
+      backendKey: Option[String] = None): WorkerLink.Running =
     val key = readKey(s.keyFile) match
       case Left(msg) => fail(msg)
       case Right(None) => fail(missingKeyHint(s.keyFile))
@@ -259,7 +322,7 @@ object Worker {
       say("WARNING: plain ws:// to another host: the worker key and prompts travel unencrypted (allowed only until HTTPS works)")
     say(s"connecting out to the gateway at $gatewayUrl")
     val link = WorkerLink.start(
-      WorkerLink.Config(URI.create(gatewayUrl), key, backend, helloFor(s, node, gpu), status = status),
+      WorkerLink.Config(URI.create(gatewayUrl), key, backend, helloFor(s, node, gpu), status = status, backendKey = backendKey),
       line => say(line))
     // Ctrl-C or the end of the Slurm job: close normally (1000) so the gateway knows at once.
     Runtime.getRuntime.addShutdownHook(Thread(() => link.stop()))
@@ -376,7 +439,7 @@ object Worker {
         try
           Thread.sleep(delay.toMillis)
           stopping.set(true)
-          say("the Slurm job ends soon: closing the gateway connection and stopping Ollama")
+          say("the Slurm job ends soon: closing the gateway connection and stopping the model server")
           link.foreach(_.stop())
           proc.destroy()
         catch case _: InterruptedException => ()
@@ -402,22 +465,59 @@ object Worker {
     val preflight = for
       gpus <- gpuNames()
       _ = gpus.foreach(g => say(s"GPU: $g"))
-      version <- ollamaVersion()
-      _ = say(s"ollama: $version")
+      _ <- s.engine match
+        case Engine.Ollama => ollamaVersion().map(v => say(s"ollama: $v"))
+        case Engine.Vllm => vllmFiles(s)
       _ <- portFree(s.bind, s.port)
     yield gpus
     val gpu = preflight match
       case Left(msg) => fail(msg)
       case Right(gpus) => gpus.headOption.map(_.takeWhile(_ != ',').trim).getOrElse("unknown")
 
+    val base = s"http://127.0.0.1:${s.port}"
+    val server = s.engine match
+      case Engine.Ollama => startOllama(s, base)
+      case Engine.Vllm => startVllm(s, base)
+    val proc = server.proc
+
+    server.ready match
+      case Left(msg) =>
+        proc.destroy()
+        fail(msg)
+      case Right(()) =>
+        os.write.over(s.infoFile, infoText(node, s, java.time.Instant.now().toString), createFolders = true)
+        val user = System.getProperty("user.name")
+        say(s"ready: OpenAI-compatible API at $base/v1 on $node")
+        say(s"info written to ${s.infoFile}")
+        if s.bind == "0.0.0.0" then say("NOTE: bound to 0.0.0.0, so other cluster users can reach this server while it runs")
+        val jobEnds = jobEnd()
+        val link = s.gateway.map(g => connectOut(s, g, base, node, gpu, statusSource(s, jobEnds), server.apiKey))
+        if link.isEmpty then say(s"on the gateway host, run:  ${tunnelCommand(user, node, s)}")
+        // Only in a terminal; in a batch job Slurm's time limit ends the worker.
+        if Option(System.console()).exists(_.isTerminal) then say(s"Ctrl-C stops the worker and ${s.engine}")
+        stopBeforeJobEnd(jobEnds, link, proc)
+        // On Ctrl-C or Slurm's TERM, shutdown hooks run at the same time: this one marks the stop
+        // as wanted, os-lib's destroyOnExit hook stops the model server, which ends waitFor below.
+        Runtime.getRuntime.addShutdownHook(Thread(() => stopping.set(true)))
+        proc.waitFor()
+        Thread.sleep(200) // let a shutdown in progress set the flag first
+        link.foreach(_.stop())
+        if stopping.get() then say(s"stopped; ${s.engine} stopped too")
+        else
+          say(s"${s.engine} exited unexpectedly with code ${proc.exitCode()}; see ${s.logFile}")
+          sys.exit(1)
+  }
+
+  /** A model server that has been started: its process, whether it became ready, and its key. */
+  private type Started = (proc: os.SubProcess, ready: Either[String, Unit], apiKey: Option[String])
+
+  private def startOllama(s: Settings, base: String): Started =
     os.makeDir.all(s.logFile / os.up)
     say(s"starting ollama serve on ${s.bind}:${s.port}, log: ${s.logFile}")
-    // destroyOnExit (os-lib default) stops Ollama when this JVM exits, e.g. on Ctrl-C.
+    // destroyOnExit (os-lib default) stops the server when this JVM exits, e.g. on Ctrl-C.
     val proc = os.proc("ollama", "serve").spawn(env = ollamaEnv(s), stdout = s.logFile, mergeErrIntoOut = true)
-
-    val base = s"http://127.0.0.1:${s.port}"
     val ready = for
-      _ <- waitUntilUp(proc, base, s.logFile, Duration.ofSeconds(60))
+      _ <- waitUntilUp(proc, "ollama serve", s"$base/api/version", s.logFile, Duration.ofSeconds(60))
       tags <- Http.get(s"$base/api/tags", Duration.ofSeconds(10))
       present <- hasModel(tags, s.model)
       _ <- if present then Right(()) else Left(missingModelHint(s))
@@ -425,38 +525,42 @@ object Worker {
       _ = say(f"model ${s.model} loaded in $loadSeconds%.1f s")
       ps <- Http.get(s"$base/api/ps", Duration.ofSeconds(10))
       share <- gpuShare(ps, s.model)
-      _ <- warmUp(base, s)
-    yield share
+      _ <- warmUp(base, s, None)
+    yield
+      if share >= 0.99 then say(f"${share * 100}%.0f%% of the model is on the GPU")
+      else say(f"WARNING: only ${share * 100}%.0f%% of the model is on the GPU; the rest runs on CPU and will be slow")
+    (proc = proc, ready = ready, apiKey = None)
 
-    ready match
-      case Left(msg) =>
-        proc.destroy()
-        fail(msg)
-      case Right(share) =>
-        if share >= 0.99 then say(f"${share * 100}%.0f%% of the model is on the GPU")
-        else say(f"WARNING: only ${share * 100}%.0f%% of the model is on the GPU; the rest runs on CPU and will be slow")
-        os.write.over(s.infoFile, infoText(node, s, java.time.Instant.now().toString), createFolders = true)
-        val user = System.getProperty("user.name")
-        say(s"ready: OpenAI-compatible API at $base/v1 on $node")
-        say(s"info written to ${s.infoFile}")
-        if s.bind == "0.0.0.0" then say("NOTE: bound to 0.0.0.0, so other cluster users can reach this server while it runs")
-        val jobEnds = jobEnd()
-        val link = s.gateway.map(g => connectOut(s, g, base, node, gpu, statusSource(s, jobEnds)))
-        if link.isEmpty then say(s"on the gateway host, run:  ${tunnelCommand(user, node, s)}")
-        // Only in a terminal; in a batch job Slurm's time limit ends the worker.
-        if Option(System.console()).exists(_.isTerminal) then say("Ctrl-C stops the worker and Ollama")
-        stopBeforeJobEnd(jobEnds, link, proc)
-        // On Ctrl-C or Slurm's TERM, shutdown hooks run at the same time: this one marks the stop
-        // as wanted, os-lib's destroyOnExit hook stops Ollama, which ends waitFor below.
-        Runtime.getRuntime.addShutdownHook(Thread(() => stopping.set(true)))
-        proc.waitFor()
-        Thread.sleep(200) // let a shutdown in progress set the flag first
-        link.foreach(_.stop())
-        if stopping.get() then say("stopped; Ollama stopped too")
-        else
-          say(s"ollama exited unexpectedly with code ${proc.exitCode()}; see ${s.logFile}")
-          sys.exit(1)
-  }
+  /** vLLM loads the model at start, minutes for a large one, and answers /health when ready. */
+  private val VllmStartWithin: Duration = Duration.ofMinutes(20)
+
+  private def startVllm(s: Settings, base: String): Started =
+    val key = java.util.UUID.randomUUID().toString // from SecureRandom; lives as long as this job
+    os.makeDir.all(s.logFile / os.up)
+    os.makeDir.all(s.vllm.cacheDir)
+    val cmd = vllmCommand(s, s.vllm.sif.get, s.vllm.modelDir.get) // checked in checkCombination
+    say(s"starting vllm serve on 127.0.0.1:${s.port} (takes minutes), log: ${s.logFile}")
+    say(s"command: ${cmd.mkString(" ")}")
+    val t0 = System.nanoTime()
+    val proc = os.proc(cmd).spawn(env = vllmEnv(key), stdout = s.logFile, mergeErrIntoOut = true)
+    val ready = for
+      _ <- waitUntilUp(proc, "vllm serve", s"$base/health", s.logFile, VllmStartWithin)
+      _ = say(f"vllm is up after ${(System.nanoTime() - t0) / 1e9}%.0f s")
+      models <- Http.get(s"$base/v1/models", Duration.ofSeconds(10), Some(key))
+      serves <- servesModel(models, s.model)
+      _ <- if serves then Right(()) else Left(s"vllm does not serve ${s.model}: $models")
+      _ <- if Http.get(s"$base/v1/models", Duration.ofSeconds(10)).isLeft then Right(())
+           else Left("vllm answers without its API key; not connecting it to the gateway")
+      _ <- warmUp(base, s, Some(key))
+    yield ()
+    (proc = proc, ready = ready, apiKey = Some(key))
+
+  private def vllmFiles(s: Settings): Either[String, Unit] =
+    val problems = List(
+      s.vllm.sif.filterNot(os.isFile(_)).map(f => s"no image $f"),
+      s.vllm.modelDir.filterNot(d => os.isFile(d / "config.json")).map(d => s"no model in $d (config.json is missing)")
+    ).flatten
+    if problems.isEmpty then Right(()) else Left(problems.mkString("; "))
 
   private def gpuNames(): Either[String, List[String]] =
     try
@@ -481,14 +585,14 @@ object Worker {
       Right(())
     catch case e: java.io.IOException => Left(s"port $port on $bind is taken; choose another with --port (${e.getMessage})")
 
-  private def waitUntilUp(proc: os.SubProcess, base: String, log: os.Path, timeout: Duration): Either[String, Unit] =
+  private def waitUntilUp(proc: os.SubProcess, name: String, url: String, log: os.Path, timeout: Duration): Either[String, Unit] =
     val deadline = System.nanoTime() + timeout.toNanos
     def tailOfLog = if os.exists(log) then os.read.lines(log).takeRight(15).mkString("\n") else "(no log)"
     @annotation.tailrec
     def loop(): Either[String, Unit] =
-      if !proc.isAlive() then Left(s"ollama serve exited with code ${proc.exitCode()}; last log lines:\n$tailOfLog")
-      else if Http.get(s"$base/api/version", Duration.ofSeconds(2)).isRight then Right(())
-      else if System.nanoTime() > deadline then Left(s"ollama did not answer within ${timeout.toSeconds} s; last log lines:\n$tailOfLog")
+      if !proc.isAlive() then Left(s"$name exited with code ${proc.exitCode()}; last log lines:\n$tailOfLog")
+      else if Http.get(url, Duration.ofSeconds(2)).isRight then Right(())
+      else if System.nanoTime() > deadline then Left(s"$name did not answer within ${timeout.toSeconds} s; last log lines:\n$tailOfLog")
       else
         Thread.sleep(500)
         loop()
@@ -502,7 +606,7 @@ object Worker {
 
   /** Sends the warm-up request through the OpenAI-compatible API, the same path users take.
     * A failure here means the chat API does not work, so the worker must not report ready. */
-  private def warmUp(base: String, s: Settings): Either[String, Unit] =
+  private def warmUp(base: String, s: Settings, apiKey: Option[String]): Either[String, Unit] =
     if s.warmUpTokens == 0 then
       say("warm-up skipped (--warm-up-tokens 0)")
       Right(())
@@ -510,7 +614,7 @@ object Worker {
       say(s"warm-up: chat request of about ${s.warmUpTokens} tokens ...")
       val t0 = System.nanoTime()
       for
-        reply <- Http.postJson(s"$base/v1/chat/completions", warmUpRequest(s.model, s.warmUpTokens), Duration.ofMinutes(5))
+        reply <- Http.postJson(s"$base/v1/chat/completions", warmUpRequest(s.model, s.warmUpTokens), Duration.ofMinutes(5), apiKey)
           .left.map(e => s"warm-up request failed, so the chat API does not work: $e")
         seconds = (System.nanoTime() - t0) / 1e9
         usage = usageOf(reply)
@@ -529,11 +633,16 @@ object Worker {
   object Http {
     private val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()
 
-    def get(url: String, timeout: Duration): Either[String, String] =
-      send(HttpRequest.newBuilder(URI.create(url)).timeout(timeout).GET().build())
+    def get(url: String, timeout: Duration, key: Option[String] = None): Either[String, String] =
+      send(request(url, timeout, key).GET().build())
 
-    def postJson(url: String, body: String, timeout: Duration): Either[String, String] =
-      send(HttpRequest.newBuilder(URI.create(url)).timeout(timeout)
+    private def request(url: String, timeout: Duration, key: Option[String]): HttpRequest.Builder =
+      val b = HttpRequest.newBuilder(URI.create(url)).timeout(timeout)
+      key.foreach(k => b.header("Authorization", s"Bearer $k"))
+      b
+
+    def postJson(url: String, body: String, timeout: Duration, key: Option[String] = None): Either[String, String] =
+      send(request(url, timeout, key)
         .header("Content-Type", "application/json")
         .POST(HttpRequest.BodyPublishers.ofString(body)).build())
 

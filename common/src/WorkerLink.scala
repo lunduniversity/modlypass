@@ -30,7 +30,8 @@ object WorkerLink {
     maxBackoffSeconds: Int = 60,
     // Version 2: what the worker reports about its node; the link fills in served and uptime.
     status: () => ToGateway.Status = () => new ToGateway.Status(), // `new` keeps the case's own type
-    statusEvery: FiniteDuration = 30.seconds
+    statusEvery: FiniteDuration = 30.seconds,
+    backendKey: Option[String] = None // the model server's own API key, sent on each request, never logged
   )
 
   private val startedAt = System.nanoTime()
@@ -133,10 +134,11 @@ object WorkerLink {
         val publisher =
           if body == ujson.Null then HttpRequest.BodyPublishers.noBody()
           else HttpRequest.BodyPublishers.ofString(body.render())
-        val req = HttpRequest.newBuilder(URI.create(cfg.backend + path))
+        val builder = HttpRequest.newBuilder(URI.create(cfg.backend + path))
           .timeout(java.time.Duration.ofNanos(cfg.requestTimeout.toNanos))
           .header("Content-Type", "application/json")
-          .method(method, publisher).build()
+        cfg.backendKey.foreach(k => builder.header("Authorization", s"Bearer $k"))
+        val req = builder.method(method, publisher).build()
         val res = http.send(req, HttpResponse.BodyHandlers.ofInputStream())
         job.attach(res.body())
         if !job.cancelled then

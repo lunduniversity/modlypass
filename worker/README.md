@@ -41,6 +41,18 @@ about 45 s the first time (one-time start-up cost); later requests are fast. A j
 the worker stops by itself 2 minutes before the end. For debugging in this terminal:
 `worker/start-interactive.sh` (Ctrl-C stops it).
 
+## Start with vLLM instead of Ollama
+
+```
+ENGINE=vllm PARTITION=<partition> TIME=3:00:00 worker/submit.sh --slots 16 --ctx 65536
+```
+
+vLLM runs from an Apptainer image (get one with `worker/vllm-trial.sh pull`, weights with
+`download`); the defaults in `submit.sh` are for qwen4 FP8 on an A40. `--slots` is how many requests
+the gateway may send at once, `--ctx` the most tokens in one request (vLLM refuses longer ones).
+The start takes minutes (loading the model). vLLM's own log, named in the worker's log, shows running
+and waiting requests and KV cache use every 10 s. `RESERVATION=<name>` uses a Slurm reservation.
+
 ## Stop
 
 ```
