@@ -242,6 +242,7 @@ Open questions we investigate with measurements before anything is decided. We a
   * Idea: engineOption has
     * Spec: A worker option --engine ollama|vllm. For vLLM: start vllm serve with the model, bound to 127.0.0.1, a random --api-key that the worker sends on each request, --max-model-len and --gpu-memory-utilization; health via /health and /v1/models; no preload, since vLLM loads the model at start. The job scripts load a vLLM module (or the official image via Apptainer).
     * Comment: Built 2026-12-25: --engine vllm (Apptainer image, random key in the environment, /health), and --slots N, sent in hello, so the gateway sends N requests at once (it was always 1). The most tokens per request is vLLM's --max-model-len (the worker's --ctx); a cap in the gateway is not built. Not yet run on a GPU node.
+  * Comment: 2026-12-25: loadtest/ measures concurrency along the students' path: N OpenCode sessions at once, each in its own rootless container without network, through the gateway. Tried with a fake model only so far.
   * Idea: vllmToolParser has
     * Spec: Start vLLM with --enable-auto-tool-choice --tool-call-parser qwen3_coder and test file edits first, since edits fail with Ollama (Issue: toolCallParsing, Idea: vllmParsers).
   * Idea: vllmModelFormat has

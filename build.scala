@@ -27,6 +27,7 @@ object Build {
     Project("gateway", List("gateway")),
     Project("client", List("client")),
     Project("quality", List("quality")),
+    Project("loadtest", List("loadtest")),
     Project("build", List("build.scala", "build.test.scala")),
   )
   /** The Java on PATH, checked before anything runs. The projects themselves run on the JVM their
