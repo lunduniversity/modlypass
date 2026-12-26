@@ -82,10 +82,12 @@ final class Proxy(gateway: String, key: Option[String], thinking: Boolean, onRec
 }
 
 object Proxy {
-  /** Pure: ask for token counts in streams, and set thinking on or off. */
+  /** Pure: ask for token counts in streams, and set thinking on or off. OpenCode sends reasoning_effort
+    * in some requests; with thinking off vLLM refuses that as a conflict (HTTP 400), so it is dropped. */
   def prepare(body: Array[Byte], thinking: Boolean): Array[Byte] =
     val j = ujson.read(body)
     if j.obj.get("stream").exists(_.bool) then j("stream_options") = ujson.Obj("include_usage" -> true)
     j("chat_template_kwargs") = ujson.Obj("enable_thinking" -> thinking)
+    if !thinking then j.obj.remove("reasoning_effort")
     ujson.writeToByteArray(j)
 }
