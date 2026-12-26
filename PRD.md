@@ -505,6 +505,10 @@ Open questions we investigate with measurements before anything is decided. We a
   * Issue: javaHomeWarning has
     * Spec: Starting the worker on the HPC centre prints "JAVA_HOME environment variable is not set". Harmless now, because scala-cli chooses the JVM from the using jvm directive, but other tools may need JAVA_HOME, so set it properly. Do not point it into scala-cli's download cache, whose layout is internal and may change.
     * Comment: Options: load the centre's Java module in the start scripts (at LUNARC 2026-11-29: Java/21 and Java/27, the default, but no 25; scala-cli still runs our code on 25), or ask coursier for the path with cs java-home, which needs cs installed.
+    * Comment: 2026-12-26: not harmless after all. The scala launcher prints the warning on stdout, where worker/exec-worker.sh reads the Java command line, so a job with the vLLM engine (which loads no module) ended at once with exit code 127. The script now skips lines before the path to java.
+    * Idea: workerJar has
+      * Spec: Build the worker to a jar in advance, on the login node, and start it in the job with java -jar. Then the job needs neither the scala launcher nor worker/exec-worker.sh, compiles and downloads nothing on the GPU node, and runs exactly the version that was built and tried.
+      * Comment: Needs Java 25 or later at a stable path on the HPC centre, not scala-cli's download cache. The java command on LUNARC's login node is 27.0.1.1 (2026-12-26), which should run a jar built for 25 (not tried); check that the GPU nodes have the same. Otherwise a JDK unpacked in the user's home. To be looked at after the concurrency test.
 
 * Feature: personalTunnel has
   * Spec: From the gateway host, an SSH tunnel through the HPC login node makes the model server reachable on a local port. The teacher enters the 2FA code once; SSH connection reuse (ControlMaster) keeps it open.
