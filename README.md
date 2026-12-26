@@ -62,7 +62,7 @@ These are the decisions so far. They will be refined in `PRD.md`.
 
 ### Fair sharing
 
-- **At most one request in flight per student** (configurable), with a fair queue that serves active
+- **At most two requests in flight per student** (configurable), with a fair queue that serves active
   students in turn. This alone prevents most hogging.
 - **Budgets in GPU-seconds**: how long each request held a slot on the GPU. This is the real cost.
   Tokens are a poor measure with coding agents, which resend the whole conversation and file
@@ -155,7 +155,7 @@ teacher's SSH tunnel) still works without a key; a key that is sent there is che
 
 ### Limiting misuse and cost
 
-- At most one request in flight per student (configurable), served through a fair queue.
+- At most two requests in flight per student (configurable), served through a fair queue.
 - A budget in GPU-seconds per student and period. When it is used up, requests are refused with a
   clear message.
 - The model server runs only during agreed service hours, within the HPC project's allocation.
@@ -333,9 +333,9 @@ January 2027 and students get their keys at the first lecture).
       workers and cancel, worker keys in a key store shared with the later API keys, HTTPS
       through the department's nginx, Slurm job script; Java 25 and Scala safe mode for pure
       code. Steps and decisions in `PRD.md`.
-- [ ] **Iteration 3, several users:** API keys (done), admin command (done), one request at a
-      time per key, fair queue, usage per key; worker status and an admin page; two OpenCode
-      clients at once.
+- [ ] **Iteration 3, several users:** API keys (done), admin command (done), a cap per key
+      (done), fair queue (done), usage per key; worker status and an admin page (done); two
+      OpenCode clients at once.
 - [ ] **Course pilot:** GPU-second budgets, `GET /me`, student messages, offline message, several
       workers with sticky routing, getting-started page.
 - [ ] Pilot report after the course: GPU-hours per student, peak load, queue waits, feedback.

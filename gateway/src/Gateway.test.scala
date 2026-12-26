@@ -135,4 +135,11 @@ class GatewayTest extends munit.FunSuite {
     assert(bad.contains(""""status":"degraded""""))
     assert(bad.contains("""say \"hi\"\n"""))
   }
+
+  test("MAX_PER_KEY and MAX_SLOTS: defaults, own values, and mistakes") {
+    assertEquals(resolve(defaults).map(s => (s.maxPerKey, s.maxSlots)), Right((2, Routing.MaxSlots)))
+    assertEquals(resolve(defaults, Map("MAX_PER_KEY" -> "3", "MAX_SLOTS" -> " 4 ")).map(s => (s.maxPerKey, s.maxSlots)), Right((3, 4)))
+    for bad <- List("0", "65", "x", "") do
+      assert(resolve(defaults, Map("MAX_PER_KEY" -> bad)).left.exists(_.contains("MAX_PER_KEY")), bad)
+  }
 }

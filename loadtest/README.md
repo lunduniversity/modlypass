@@ -29,6 +29,18 @@ read one after another at `--prefill` tokens/s, so a long one delays the others.
 `--context` gets vLLM's kind of 400 error. The default speeds are guesses: results show whether a rule
 works, not how fast a real GPU is.
 
+## Fairness between keys
+
+`share` asks with several API keys at once: the first key file by name is greedy (many requests at
+once), the others have one each. The table shows what each got and how long it waited:
+
+```
+java -jar loadtest.jar share --gateway http://127.0.0.1:8099/modlypass --model fake --key-dir keys --greedy 12 --seconds 40
+```
+
+There must be fewer slots than requests, or nobody waits: give the fake worker few `--slots`, or set
+`MAX_SLOTS` in the gateway's settings.
+
 ## Running a load test
 
 Run it in tmux: a run takes levels x minutes. Results: `requests.tsv` (one line per request) and

@@ -114,6 +114,13 @@ class LoadtestTest extends munit.FunSuite {
       assertEquals(m.load.running, 0)
     finally m.stop()
   }
+  test("share: each client's answers, refusals and part of the tokens") {
+    val clients = List(Share.Client("a", "k", 3), Share.Client("b", "k", 1))
+    val r = Record("share", "a", 0, 200, 1000, 2000, 10, 30, "done")
+    val rows = Share.report(clients, List(r, r, r.copy(status = 503, end = "no-done"), r.copy(session = "b", firstMs = 4000))).linesIterator.toList
+    assertEquals(rows(2), "| a | 3 | 2 | 1 | 1.0 | 1.0 | 60 | 67% |")
+    assertEquals(rows(3), "| b | 1 | 1 | 0 | 4.0 | 4.0 | 30 | 33% |")
+  }
   test("fake-model settings: defaults, own values, and mistakes") {
     assertEquals(FakeModel.settings(Map.empty).map(_.config), Right(GpuSim.Config()))
     assertEquals(FakeModel.settings(Map("running" -> "2", "base-ms" -> "50")).map(s => (s.config.running, s.config.baseSeconds)), Right((2, 0.05)))

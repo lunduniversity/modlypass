@@ -15,7 +15,7 @@ object Main {
       |  --context N         the most tokens per request, as the server has it (default 65536)
       |  --thinking on|off   default off
       |  --opencode FILE     the OpenCode binary (default ~/.opencode/bin/opencode)
-      |""".stripMargin + FakeModel.usage
+      |""".stripMargin + FakeModel.usage + "\n" + Share.usage
 
   /** Pure: `--name value` pairs. */
   def options(args: Seq[String]): Either[String, Map[String, String]] = args match
@@ -106,6 +106,7 @@ object Main {
       case Seq("run", rest*) => options(rest).flatMap(run(_, fake = false))
       case Seq("dry-run", rest*) => options(rest).flatMap(run(_, fake = true))
       case Seq("fake-model", rest*) => options(rest).flatMap(FakeModel.settings).flatMap(fakeModel)
+      case Seq("share", rest*) => options(rest).flatMap(Share.start)
       case Seq("report", rest*) => options(rest).map(o =>
         println(Stats.report(os.read.lines(os.Path(o.getOrElse("out", "."), os.pwd) / "requests.tsv").flatMap(Record.parse))))
       case _ => Left(usage)

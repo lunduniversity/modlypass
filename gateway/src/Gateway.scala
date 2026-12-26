@@ -39,7 +39,9 @@ object Gateway {
     keysFile: java.nio.file.Path = KeyStore.defaultFile,
     workerNets: List[Access.Net] = Nil,     // besides loopback; e.g. the HPC centre's range
     trustedProxy: Option[String] = None,    // the reverse proxy whose X-Forwarded-For is believed
-    plainWorkers: Boolean = false           // allow workers over plain HTTP (only until HTTPS works)
+    plainWorkers: Boolean = false,          // allow workers over plain HTTP (only until HTTPS works)
+    maxPerKey: Int = WorkerHub.Limits().maxPerKey, // requests in flight per API key
+    maxSlots: Int = Routing.MaxSlots        // requests in flight per worker, if it offers more
   )
 
   /** Loopback only (the default), or all interfaces so a reverse proxy on another host can connect. */
@@ -68,7 +70,9 @@ object Gateway {
     "KEYS" -> KeyStore.defaultFile.toString,
     "WORKER_NETS" -> "",
     "TRUSTED_PROXY" -> "",
-    "PLAIN_WORKERS" -> "false"
+    "PLAIN_WORKERS" -> "false",
+    "MAX_PER_KEY" -> WorkerHub.Limits().maxPerKey.toString,
+    "MAX_SLOTS" -> Routing.MaxSlots.toString
   )
 
   val usage: String =
@@ -76,6 +80,8 @@ object Gateway {
       |  config file keys: BIND, PORT, BACKEND, LOG (default file ~/.config/modlypass/settings.conf)
       |  workers: KEYS (key store), WORKER_NETS (e.g. 192.0.2.0/24; empty = loopback only),
       |           TRUSTED_PROXY (reverse proxy address), PLAIN_WORKERS (true only until HTTPS works)
+      |  sharing: MAX_PER_KEY (requests at once per API key, default 2; more wait for their turn),
+      |           MAX_SLOTS (at most this many at once per worker, also if it offers more)
       |  --bind 0.0.0.0 lets a reverse proxy on another host connect; the API then needs an API key
       |  through the proxy over HTTPS (TRUSTED_PROXY), and stays open without a key on loopback only
       |  keys: worker-key / api-key new NAME | list | revoke NAME
@@ -120,7 +126,14 @@ object Gateway {
         case "true" => Right(true)
         case "false" => Right(false)
         case other => Left(s"PLAIN_WORKERS must be true or false, got '$other'")
-    yield Settings(bind, port, backend, log, keys, nets, proxy, plain)
+      perKey <- number(merged, "MAX_PER_KEY")
+      slots <- number(merged, "MAX_SLOTS")
+    yield Settings(bind, port, backend, log, keys, nets, proxy, plain, perKey, slots)
+
+  /** A setting from 1 to the most slots a worker may have. */
+  private def number(settings: Map[String, String], name: String): Either[String, Int] =
+    val v = settings.getOrElse(name, defaults(name))
+    v.trim.toIntOption.filter(n => n >= 1 && n <= Routing.MaxSlots).toRight(s"$name must be a number in 1..${Routing.MaxSlots}, got '$v'")
 
   private def parseBackend(s: String): Either[String, URI] =
     try
@@ -273,7 +286,7 @@ object Gateway {
         System.err.println(s"[gateway] $msg")
         sys.exit(1)
       case Right(s) =>
-        val running = serve(s)
+        val running = serve(s, WorkerHub.Limits(maxPerKey = s.maxPerKey, maxSlotsPerWorker = s.maxSlots))
         // Ctrl-C: tell the workers the gateway is going away (1001) instead of just vanishing.
         Runtime.getRuntime.addShutdownHook(Thread(() => running.stop()))
         running.join()
@@ -465,20 +478,22 @@ object Gateway {
   private def relay(ex: Exchange, s: Settings, hub: WorkerHub, limits: WorkerHub.Limits): Outcome =
     apiAccess(ex, s) match
       case Left(refused) => refused
-      case Right(user) => relayAllowed(ex, s, hub, limits).copy(user = user)
+      case Right(user) => relayAllowed(ex, s, hub, limits, user).copy(user = user)
 
   /** A connected worker first; the backend URL (the SSH tunnel) only when no worker is connected. */
-  private def relayAllowed(ex: Exchange, s: Settings, hub: WorkerHub, limits: WorkerHub.Limits): Outcome =
+  private def relayAllowed(ex: Exchange, s: Settings, hub: WorkerHub, limits: WorkerHub.Limits, user: Option[String]): Outcome =
     (backendUri(s.backend, ex.path, ex.rawQuery), Routing.workerPath(Prefix, ex.path, ex.rawQuery)) match
       case (Some(target), Some(workerPath)) =>
         val t0 = System.nanoTime()
         val requestBody = ex.readBody()
         val facts = requestFacts(requestBody)
         def withFacts(o: Outcome) = o.copy(model = facts.model, stream = facts.stream)
-        hub.acquire(() => ex.clientGone) match
+        hub.acquire(user, () => ex.clientGone) match
           case Left(WorkerHub.Refusal.NoWorker) => forward(ex, target, requestBody, facts)
           case Left(WorkerHub.Refusal.Busy) =>
             withFacts(respond(ex, 503, """{"error":"all model slots are busy and the queue is full; try again in a minute"}"""))
+          case Left(WorkerHub.Refusal.KeyBusy) =>
+            withFacts(respond(ex, 429, """{"error":"too many requests at once with this API key; wait for some of them to finish"}"""))
           case Left(WorkerHub.Refusal.TimedOut) =>
             withFacts(respond(ex, 503, """{"error":"waited too long for a free model slot; try again in a minute"}"""))
           case Left(WorkerHub.Refusal.ClientGone) =>

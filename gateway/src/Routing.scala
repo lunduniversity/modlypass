@@ -18,17 +18,37 @@ object Routing {
       .sortBy(l => (l.busy.toDouble / l.slots, l.id))
       .headOption.map(_.id)
 
+  /** The name of the API key a request came with; None for a request without a key (loopback). */
+  type KeyName = Option[String]
+
+  /** A request waiting for a slot. Tickets grow, so a lower one has waited longer. */
+  case class Waiting(ticket: Long, key: KeyName)
+
+  /** Who gets the next free slot (PRD: Features fairQueue and perKeyConcurrency). Of the keys that
+    * wait and have fewer than `maxPerKey` requests in flight: the one with the fewest in flight,
+    * then the one whose last turn was longest ago; within a key, the oldest request. So a key gets
+    * no more turns by sending more requests. Requests without a key share one turn and have no cap.
+    */
+  def nextInLine(waiting: Seq[Waiting], inFlight: Map[KeyName, Int], lastTurn: Map[KeyName, Long], maxPerKey: Int): Option[Waiting] =
+    waiting.groupBy(_.key).values.toList.map(_.minBy(_.ticket))
+      .filter(w => w.key.isEmpty || inFlight.getOrElse(w.key, 0) < maxPerKey)
+      .minByOption(w => (inFlight.getOrElse(w.key, 0), lastTurn.getOrElse(w.key, 0L), w.ticket))
+
   /** What a new request does when it arrives. */
   enum Admission {
-    case Go        // a worker has a free slot and nobody waits before it
+    case Go        // a worker has a free slot and it is this request's turn
     case Wait      // join the queue
     case Busy      // the queue is full: refuse at once
+    case KeyBusy   // this key has its share of the queue already: refuse at once
     case NoWorker  // no worker is connected: use the fallback backend, if any
   }
 
-  def admit(workersConnected: Int, freeSlot: Boolean, waiting: Int, maxWaiting: Int): Admission =
+  /** `waiting` and `waitingOfKey` count the requests that waited before this one came. */
+  def admit(workersConnected: Int, myTurn: Boolean, waiting: Int, maxWaiting: Int,
+      waitingOfKey: Int = 0, maxWaitingPerKey: Int = Int.MaxValue): Admission =
     if workersConnected == 0 then Admission.NoWorker
-    else if freeSlot && waiting == 0 then Admission.Go
+    else if myTurn then Admission.Go
+    else if waitingOfKey >= maxWaitingPerKey then Admission.KeyBusy
     else if waiting >= maxWaiting then Admission.Busy
     else Admission.Wait
 

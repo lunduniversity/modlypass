@@ -1,11 +1,11 @@
 import java.util.concurrent.locks.ReentrantLock
 import scala.concurrent.duration.*
 import Protocol.{RequestId, ToGateway, ToWorker}
-import Routing.{Admission, Load, WorkerId}
+import Routing.{Admission, KeyName, Load, Waiting, WorkerId}
 
 /** The gateway's side of the worker connections (PROTOCOL.md; PRD: workerRouting,
   * requestCancel): accepts workers over WebSocket, hands out their slots to requests in
-  * first-come order, and passes each request's replies back as events.
+  * turn between API keys (Routing.nextInLine), and passes each request's replies back as events.
   *
   * Threads: WebSocket callbacks deliver messages; each client request runs on its own virtual
   * thread and waits in `acquire` for a slot, then reads its events. The worker list and the
@@ -18,7 +18,10 @@ final class WorkerHub(limits: WorkerHub.Limits = WorkerHub.Limits(), log: String
   private val changed = lock.newCondition()
   // Guarded by lock:
   private val workers = scala.collection.mutable.LinkedHashMap.empty[WorkerId, Worker]
-  private val queue = java.util.ArrayDeque[java.lang.Long]() // tickets of waiting requests, oldest first
+  private var queue = Vector.empty[Waiting] // oldest first
+  private var inFlight = Map.empty[KeyName, Int] // only keys with at least one
+  private var lastTurn = Map.empty[KeyName, Long] // at most one entry per key in the key store
+  private var turns = 0L
 
   private val tickets = Concurrent.Counter()
   private val workerNumbers = Concurrent.Counter()
@@ -36,12 +39,19 @@ final class WorkerHub(limits: WorkerHub.Limits = WorkerHub.Limits(), log: String
   def views: List[WorkerView] = locked(workers.values.toList.map(w =>
     WorkerView(w.id, w.hello, w.protocol, w.keyName, w.from, w.connectedAt, w.busy, w.latest.map(_.status), w.latest.map(_.at))))
 
-  private def loads: List[Load] = workers.values.map(w => Load(w.id, w.hello.slots, w.busy)).toList
+  private def loads: List[Load] = workers.values.map(w => Load(w.id, math.min(w.hello.slots, limits.maxSlotsPerWorker), w.busy)).toList
 
-  private def take(id: WorkerId): Slot =
+  private def take(id: WorkerId, key: KeyName): Slot =
     val w = workers(id)
     w.busy += 1
-    Slot(w)
+    inFlight += key -> (inFlight.getOrElse(key, 0) + 1)
+    turns += 1
+    lastTurn += key -> turns
+    Slot(w, key)
+
+  /** The worker for this waiting request, if one is free and it is the request's turn. */
+  private def turnFor(me: Waiting): Option[WorkerId] =
+    Routing.chooseWorker(loads).filter(_ => Routing.nextInLine(queue, inFlight, lastTurn, limits.maxPerKey).contains(me))
 
   /** The gateway is stopping: close every worker connection with 1001 (PROTOCOL.md, sequence 5). */
   def shutdown(): Unit =
@@ -50,33 +60,40 @@ final class WorkerHub(limits: WorkerHub.Limits = WorkerHub.Limits(), log: String
 
   // ---------- the relay's side ----------
 
-  /** A slot on a worker, waiting in line if all are busy. The caller must `release` it. */
-  def acquire(clientGone: () => Boolean): Either[Refusal, Slot] = locked {
-    Routing.admit(workers.size, Routing.chooseWorker(loads).isDefined, queue.size, limits.maxWaiting) match
-      case Admission.NoWorker => Left(Refusal.NoWorker)
-      case Admission.Busy => Left(Refusal.Busy)
-      case Admission.Go => Right(take(Routing.chooseWorker(loads).get))
-      case Admission.Wait =>
-        val ticket = java.lang.Long.valueOf(tickets.inc())
-        queue.addLast(ticket)
-        val deadline = System.nanoTime() + limits.maxWait.toNanos
-        // Local mutation: a wait loop on a condition, the standard shape for this.
-        var result: Option[Either[Refusal, Slot]] = None
-        while result.isEmpty do
-          val mine = if queue.peekFirst() == ticket then Routing.chooseWorker(loads) else None
-          result = mine match
-            case Some(id) => Some(Right(take(id)))
-            case None =>
-              val left = deadline - System.nanoTime()
-              if clientGone() then Some(Left(Refusal.ClientGone))
-              else if left <= 0 then Some(Left(Refusal.TimedOut))
-              else
-                changed.await(math.min(left, 1.second.toNanos), java.util.concurrent.TimeUnit.NANOSECONDS)
-                None
-        queue.remove(ticket)
-        changed.signalAll() // the next in line may go now
-        result.get
+  /** A slot on a worker for a request with this API key, waiting for its turn if none is free or
+    * the key has its most in flight. The caller must `release` it. */
+  def acquire(key: KeyName, clientGone: () => Boolean): Either[Refusal, Slot] = locked {
+    val me = Waiting(tickets.inc(), key)
+    val before = queue
+    queue = queue :+ me
+    try
+      val perKey = if key.isEmpty then Int.MaxValue else limits.maxWaitingPerKey
+      Routing.admit(workers.size, turnFor(me).isDefined, before.size, limits.maxWaiting, before.count(_.key == key), perKey) match
+        case Admission.NoWorker => Left(Refusal.NoWorker)
+        case Admission.Busy => Left(Refusal.Busy)
+        case Admission.KeyBusy => Left(Refusal.KeyBusy)
+        case Admission.Go | Admission.Wait => await(me, clientGone)
+    finally
+      queue = queue.filter(_ != me)
+      changed.signalAll() // the next in line may go now
   }
+
+  /** Wait in the queue until it is this request's turn. Called with the lock held; waiting releases it. */
+  private def await(me: Waiting, clientGone: () => Boolean): Either[Refusal, Slot] =
+    val deadline = System.nanoTime() + limits.maxWait.toNanos
+    // Local mutation: a wait loop on a condition, the standard shape for this.
+    var result: Option[Either[Refusal, Slot]] = None
+    while result.isEmpty do
+      result = turnFor(me) match
+        case Some(id) => Some(Right(take(id, me.key)))
+        case None =>
+          val left = deadline - System.nanoTime()
+          if clientGone() then Some(Left(Refusal.ClientGone))
+          else if left <= 0 then Some(Left(Refusal.TimedOut))
+          else
+            changed.await(math.min(left, 1.second.toNanos), java.util.concurrent.TimeUnit.NANOSECONDS)
+            None
+    result.get
 
   /** Give the slot back. Safe to call more than once: only the first call counts, so a slot can be
     * freed early (a client that stopped reading) and again when the handler finishes.
@@ -84,6 +101,7 @@ final class WorkerHub(limits: WorkerHub.Limits = WorkerHub.Limits(), log: String
   def release(slot: Slot): Unit =
     if slot.released.compareAndSet(false, true) then locked {
       slot.worker.busy -= 1
+      inFlight = inFlight.updatedWith(slot.key)(_.map(_ - 1).filter(_ > 0))
       changed.signalAll()
     }
 
@@ -204,7 +222,10 @@ final class WorkerHub(limits: WorkerHub.Limits = WorkerHub.Limits(), log: String
 object WorkerHub {
 
   final case class Limits(
-    maxWaiting: Int = 20,
+    maxWaiting: Int = 100,
+    maxWaitingPerKey: Int = 8, // so that one key cannot fill the queue
+    maxPerKey: Int = 2, // in flight; a coding agent asks for a session title beside its first answer
+    maxSlotsPerWorker: Int = Routing.MaxSlots, // lower to give a worker fewer requests than it offers
     maxWait: FiniteDuration = 5.minutes,
     helloWithin: FiniteDuration = 10.seconds,
     pingEvery: FiniteDuration = 20.seconds,
@@ -229,7 +250,7 @@ object WorkerHub {
   )
 
   /** Why a request got no slot. */
-  enum Refusal { case NoWorker, Busy, TimedOut, ClientGone }
+  enum Refusal { case NoWorker, Busy, KeyBusy, TimedOut, ClientGone }
 
   /** What happens to one request on a worker. */
   enum Event {
@@ -252,7 +273,7 @@ object WorkerHub {
   }
 
   /** One request's use of one of a worker's slots; released exactly once. */
-  final class Slot private[WorkerHub] (val worker: Worker) {
+  final class Slot private[WorkerHub] (val worker: Worker, val key: KeyName) {
     private[WorkerHub] val released = java.util.concurrent.atomic.AtomicBoolean(false)
   }
 

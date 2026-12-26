@@ -491,8 +491,10 @@ Open questions we investigate with measurements before anything is decided. We a
   * Feature: workerStatus
   * Feature: adminPage
   * Feature: keyOnLoopback
+  * Feature: slotLimit
   * Feature: fakeModelServer
   * Test: twoClientsConcurrently
+  * Test: greedyKey
   * Test: parallelSlots
   * Test: modelComparison
 
@@ -773,10 +775,18 @@ Open questions we investigate with measurements before anything is decided. We a
   * Spec: An admin command creates, lists and revokes keys, one per user.
 
 * Feature: perKeyConcurrency has
-  * Spec: At most a configurable number of requests in flight per key (default 1). Further requests wait.
+  * Spec: At most a configurable number of requests in flight per key (MAX_PER_KEY, default 2), also when the model has free slots. Further requests wait, at most 8 per key; beyond that a request is refused at once with 429, so that one key cannot fill the queue.
+  * Comment: Built 2026-12-26. The default was 1 in the plan; 2 because OpenCode sends two requests at once when a session starts (the first answer and the session title), seen in the load test's dry run.
+  * Comment: Requests without a key (loopback only) have no cap and count as one key in the fair queue, so load tests over an SSH tunnel work as before (see Feature: keyOnLoopback).
 
 * Feature: fairQueue has
-  * Spec: Waiting requests are served in turn between keys, not first come first served.
+  * Spec: Waiting requests are served in turn between keys, not first come first served. A free slot goes to the key with the fewest requests in flight, then to the one whose last turn was longest ago; within a key the oldest request goes first.
+  * Why: Measured with the fake model server before the change (4 slots, one greedy key and four keys with one request at a time): with 12 requests at once the greedy key got 75% of the reply tokens and the others waited 6 s for their first token; with 30 it filled the queue and one of the others got no answer at all.
+  * Comment: Built 2026-12-26 as a pure rule, Routing.nextInLine, in safe mode. The same measurement after the change: about 20% of the tokens for each of the five keys, the ordinary keys' median wait for the first token 0.6 to 0.8 s, and as many tokens in total as before. A turn is one request, whatever its length, so a key with long prompts still gets more of the GPU (Issue: fairMeasure).
+
+* Feature: slotLimit has
+  * Spec: A gateway setting (MAX_SLOTS) for the most requests one worker gets at once, also if the worker offers more.
+  * Why: How many requests a model server handles well is known only after measuring, and the gateway can be restarted in seconds while a worker job may wait hours in the queue. It also makes requests queue in tests of the fair queue.
 
 * Feature: fakeModelServer has
   * Spec: A program that answers like an OpenAI-compatible model server but has no model and needs no GPU: it lists one model, streams invented replies, and refuses a request longer than its context limit with the same kind of error as vLLM. Settings: tokens per second for one reply and for all replies together, prompt tokens read per second, requests worked on at once, reply length, context limit. It listens on loopback only.
@@ -823,12 +833,19 @@ Open questions we investigate with measurements before anything is decided. We a
 * Feature: apiKeys helps Goal: policyCompliance
 * Feature: fairQueue helps Goal: fairSharing
 * Feature: fakeModelServer helps Goal: fairSharing
+* Feature: perKeyConcurrency helps Goal: fairSharing
 * Feature: perKeyUsage helps Goal: fairSharing
 
 * Test: twoClientsConcurrently has
   * Spec: Two OpenCode instances with different keys work at the same time. Neither is blocked for long, a request without a valid key is refused with 401, and usage is reported per key.
 
+* Test: greedyKey has
+  * Spec: One key with many requests at once and several keys with one each ask for answers without pause (loadtest share). Every key gets about the same part of the reply tokens, no ordinary key is refused, and the total is no lower than without the fair queue.
+  * Comment: Passed 2026-12-26 with the fake model server. To do on a real GPU, with fewer slots than requests (Feature: slotLimit).
+
 * Test: twoClientsConcurrently verifies Goal: fairSharing
+* Test: greedyKey verifies Goal: fairSharing
+* Test: greedyKey requires Feature: fakeModelServer
 
 * Test: parallelSlots has
   * Spec: With OLLAMA_NUM_PARALLEL 1, 2 and 4 at the context length chosen from longContextLatency, run 1 to 4 scripted agent-like clients at the same time and record GPU memory, time to first token, tokens per second per client, and how often a client's earlier prefix is still reused.

@@ -76,9 +76,12 @@ class GatewayWorkerTest extends munit.FunSuite {
 
   val chatBody = """{"model":"m:1","stream":true,"messages":[{"role":"user","content":"secret prompt"}]}"""
 
-  def post(port: Int, body: String = chatBody) =
+  /** An API key in this gateway's store. */
+  def apiKey(port: Int, name: String): String = KeyStore.create(keys.get(port).get.store, Keys.Kind.Api, name).toOption.get
+
+  def post(port: Int, body: String = chatBody, key: String = "none") =
     http.sendAsync(HttpRequest.newBuilder(URI.create(s"http://127.0.0.1:$port/modlypass/v1/chat/completions"))
-      .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body)).build(),
+      .header("Authorization", s"Bearer $key").header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body)).build(),
       HttpResponse.BodyHandlers.ofString())
 
   def health(port: Int): String =
@@ -224,7 +227,7 @@ class GatewayWorkerTest extends munit.FunSuite {
       // The stalled client's slot is free at once, not after the write to it times out.
       val next = post(gw.port)
       val r2 = w.nextRequest()
-      w.answer(r2.id, sse)
+      w.answer(r2.id, List("data: [DONE]")) // 3 events: must fit in the buffer of 4 even if nobody reads yet
       assertEquals(next.get().statusCode(), 200)
     }
   }
@@ -245,6 +248,57 @@ class GatewayWorkerTest extends munit.FunSuite {
       val r2 = w.nextRequest()
       w.answer(r2.id, sse)
       assertEquals(second.get().statusCode(), 200)
+    }
+  }
+
+  test("a key with its most in flight waits, also with free slots, and others go past it") {
+    withGateway(WorkerHub.Limits(maxPerKey = 1, maxWaitingPerKey = 1)) { (gw, _) =>
+      val w = connected(gw.port, slots = 4)
+      val (a, b) = (apiKey(gw.port, "a"), apiKey(gw.port, "b"))
+      val a1 = post(gw.port, key = a)
+      val r1 = w.nextRequest()
+      val a2 = post(gw.port, key = a)
+      assert(eventually(health(gw.port).contains(""""waiting":1""")))
+      assertEquals(w.next(200.millis), None, "a's second request must wait")
+      assertEquals(post(gw.port, key = a).get().statusCode(), 429)
+      val b1 = post(gw.port, key = b)
+      val r2 = w.nextRequest()
+      w.answer(r2.id, sse)
+      assertEquals(b1.get().statusCode(), 200)
+      w.answer(r1.id, sse)
+      assertEquals(a1.get().statusCode(), 200)
+      w.answer(w.nextRequest().id, sse)
+      assertEquals(a2.get().statusCode(), 200)
+    }
+  }
+
+  test("a free slot goes to the key that waits its turn, not to the oldest request") {
+    withGateway() { (gw, _) =>
+      val w = connected(gw.port, slots = 1)
+      val (a, b) = (apiKey(gw.port, "a"), apiKey(gw.port, "b"))
+      def ask(key: String, text: String) = post(gw.port, s"""{"model":"m:1","messages":[{"role":"user","content":"$text"}]}""", key)
+      def waiting(n: Int) = assert(eventually(health(gw.port).contains(s""""waiting":$n""")))
+      ask(a, "a1")
+      val first = w.nextRequest()
+      ask(a, "a2"); waiting(1)
+      ask(a, "a3"); waiting(2)
+      ask(b, "b1"); waiting(3)
+      w.answer(first.id, sse)
+      val order = List.fill(3) { val r = w.nextRequest(); w.answer(r.id, sse); r.body("messages")(0)("content").str }
+      assertEquals(order, List("b1", "a2", "a3"))
+    }
+  }
+
+  test("MAX_SLOTS gives a worker fewer requests than it offers") {
+    withGateway(WorkerHub.Limits(maxSlotsPerWorker = 1)) { (gw, _) =>
+      val w = connected(gw.port, slots = 4)
+      val first = post(gw.port)
+      val r1 = w.nextRequest()
+      val second = post(gw.port)
+      assertEquals(w.next(300.millis), None)
+      w.answer(r1.id, sse)
+      w.answer(w.nextRequest().id, sse)
+      assertEquals((first.get().statusCode(), second.get().statusCode()), (200, 200))
     }
   }
 
