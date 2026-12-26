@@ -53,6 +53,21 @@ the gateway may send at once, `--ctx` the most tokens in one request (vLLM refus
 The start takes minutes (loading the model). vLLM's own log, named in the worker's log, shows running
 and waiting requests and KV cache use every 10 s. `RESERVATION=<name>` uses a Slurm reservation.
 
+## Check before a long job
+
+```
+ENGINE=vllm PARTITION=<partition> TIME=0:10:00 worker/submit.sh --check --slots 16 --ctx 65536
+```
+
+`--check` goes through what the worker needs on the GPU node (Java, worker key, gateway, GPU, port,
+folders, and for vLLM the image, the model folder and the GPU inside the container), prints one line
+each (OK, WARN or FAIL) in the job's log, and stops without loading a model. The job ends as
+COMPLETED if nothing failed, else FAILED. It uses the same scripts as a real start, so they are tried
+too. Use the same settings and options as for the long job, and run it when something is new:
+engine, image, model, partition or start script. A login node is not enough: its environment differs.
+Not checked: whether the gateway accepts the key, and whether the model fits and loads.
+It becomes the last job for `worker/log.sh` and `worker/stop.sh`; give them a job id if another job runs.
+
 ## Stop
 
 ```

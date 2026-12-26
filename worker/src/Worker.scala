@@ -57,7 +57,8 @@ object Worker {
     attach: Option[String] = None,
     slots: Int = 1,
     engine: Engine = Engine.Ollama,
-    vllm: Vllm = Vllm()
+    vllm: Vllm = Vllm(),
+    check: Boolean = false
   )
 
   /** One settings file shared by all modlypass parts (KEY=value lines). */
@@ -65,6 +66,8 @@ object Worker {
 
   val usage: String =
     """usage: scala run worker -- [options]
+      |  --check            check what the worker needs (Java, key, gateway, GPU, files, container), one line
+      |                     each, then stop without loading a model; exit code 1 if something failed
       |  --bind HOST        127.0.0.1 (default, needs ssh to the node) or 0.0.0.0 (reachable by all cluster users)
       |  --port N           Ollama port on the node (default 11500; not 11434, the node may be shared)
       |  --model NAME       model to load (default qwen3-coder:30b)
@@ -94,6 +97,7 @@ object Worker {
     args match
       case Seq() => Right(base)
       case Seq("--help", _*) | Seq("-h", _*) => Left(usage)
+      case Seq("--check", rest*) => parseArgs(rest, base.copy(check = true))
       case Seq(flag) => Left(s"missing value for $flag\n$usage")
       case Seq(flag, value, rest*) => applyFlag(base, flag, value).flatMap(parseArgs(rest, _))
 
@@ -187,10 +191,13 @@ object Worker {
   /** The command that starts vLLM. The API key is not here: other users of a shared node can see
     * command lines with ps, so it goes in the environment (vllmEnv). */
   def vllmCommand(s: Settings, sif: os.Path, modelDir: os.Path): Seq[String] =
-    Seq("apptainer", "exec", "--nv", "--bind", s"${s.vllm.cacheDir}:/cache", "--bind", s"$modelDir:/model:ro", sif.toString,
-      "vllm", "serve", "/model", "--served-model-name", s.model, "--host", "127.0.0.1", "--port", s.port.toString,
+    containerCommand(s, sif, modelDir) ++ Seq("vllm", "serve", "/model", "--served-model-name", s.model, "--host", "127.0.0.1", "--port", s.port.toString,
       "--max-model-len", s.contextLength.toString, "--enable-prefix-caching", "--enable-auto-tool-choice")
       ++ s.vllm.args
+
+  /** The image with the GPU, the cache and the model; the command to run in it comes after this. */
+  def containerCommand(s: Settings, sif: os.Path, modelDir: os.Path): Seq[String] =
+    Seq("apptainer", "exec", "--nv", "--bind", s"${s.vllm.cacheDir}:/cache", "--bind", s"$modelDir:/model:ro", sif.toString)
 
   /** Apptainer passes APPTAINERENV_X into the container as X. */
   def vllmEnv(apiKey: String): Map[String, String] = Map(
@@ -286,6 +293,7 @@ object Worker {
     yield ok
     settings match
       case Left(msg) => fail(msg)
+      case Right(s) if s.check => Check.run(s, say)
       case Right(s) if s.attach.isDefined => attach(s)
       case Right(s) => start(s)
 
@@ -300,7 +308,7 @@ object Worker {
       catch case e: java.io.IOException => Left(s"cannot read $configFile: ${e.getMessage}")
 
   /** The worker key, if the file exists. Refuses a file that others can read, as ssh does. */
-  private def readKey(file: os.Path): Either[String, Option[String]] =
+  def readKey(file: os.Path): Either[String, Option[String]] =
     if !os.exists(file) then Right(None)
     else
       val perms = java.nio.file.attribute.PosixFilePermissions.toString(java.nio.file.Files.getPosixFilePermissions(file.toNIO))
@@ -555,14 +563,14 @@ object Worker {
     yield ()
     (proc = proc, ready = ready, apiKey = Some(key))
 
-  private def vllmFiles(s: Settings): Either[String, Unit] =
+  def vllmFiles(s: Settings): Either[String, Unit] =
     val problems = List(
       s.vllm.sif.filterNot(os.isFile(_)).map(f => s"no image $f"),
       s.vllm.modelDir.filterNot(d => os.isFile(d / "config.json")).map(d => s"no model in $d (config.json is missing)")
     ).flatten
     if problems.isEmpty then Right(()) else Left(problems.mkString("; "))
 
-  private def gpuNames(): Either[String, List[String]] =
+  def gpuNames(): Either[String, List[String]] =
     try
       val r = os.proc("nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader")
         .call(check = false, stderr = os.Pipe)
@@ -571,7 +579,7 @@ object Worker {
       else Left(s"nvidia-smi found no GPU (exit ${r.exitCode}): ${r.err.text().trim}")
     catch case e: java.io.IOException => Left(s"nvidia-smi not available, is this a GPU node? (${e.getMessage})")
 
-  private def ollamaVersion(): Either[String, String] =
+  def ollamaVersion(): Either[String, String] =
     try
       val r = os.proc("ollama", "--version").call(check = false, mergeErrIntoOut = true)
       // Without a running server, ollama also prints a "could not connect" warning; keep the version line.
@@ -579,7 +587,7 @@ object Worker {
       Right(line.trim.stripPrefix("Warning:").trim)
     catch case e: java.io.IOException => Left(s"ollama not found on PATH; run `module load ollama/<version>` first (${e.getMessage})")
 
-  private def portFree(bind: Host, port: Port): Either[String, Unit] =
+  def portFree(bind: Host, port: Port): Either[String, Unit] =
     try
       java.net.ServerSocket(port, 1, java.net.InetAddress.getByName(bind)).close()
       Right(())
@@ -646,11 +654,20 @@ object Worker {
         .header("Content-Type", "application/json")
         .POST(HttpRequest.BodyPublishers.ofString(body)).build())
 
+    /** The reply whatever its status, for a caller that wants to look at e.g. a 503. */
+    def getAny(url: String, timeout: Duration): Either[String, (status: Int, body: String)] =
+      reply(request(url, timeout, None).GET().build())
+
     private def send(req: HttpRequest): Either[String, String] =
+      reply(req).flatMap { r =>
+        if r.status / 100 == 2 then Right(r.body)
+        else Left(s"${req.method()} ${req.uri()} -> HTTP ${r.status}: ${r.body.take(300)}")
+      }
+
+    private def reply(req: HttpRequest): Either[String, (status: Int, body: String)] =
       try
         val res = client.send(req, HttpResponse.BodyHandlers.ofString())
-        if res.statusCode() / 100 == 2 then Right(res.body())
-        else Left(s"${req.method()} ${req.uri()} -> HTTP ${res.statusCode()}: ${res.body().take(300)}")
+        Right((status = res.statusCode(), body = res.body()))
       catch case e: Exception => Left(s"${req.method()} ${req.uri()} -> ${e.getClass.getSimpleName}: ${e.getMessage}")
   }
 }

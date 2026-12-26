@@ -687,6 +687,12 @@ Open questions we investigate with measurements before anything is decided. We a
     * Comment: Fixed 2026-11-30: worker/exec-worker.sh asks scala-cli for the Java command line (scala run --command) and execs it, so Java is the process Slurm signals (checked locally: TERM ends the worker at once, through its shutdown hook). As a safety net the worker asks squeue for the job's end time and stops by itself two minutes before it.
   * Comment: Iteration 2: started by hand, default time 8 hours. Scheduled service hours, finishing replies before closing, and handing over to the next job without a gap belong to the course pilot. At 8 cores for 14 hours a day the service needs about 3,400 core-hours a month if jobs are charged per requested core; waiting in the queue is the bigger risk.
 
+* Feature: workerCheck has
+  * Spec: The worker option --check goes through what the worker needs where it runs (Java version, worker key, gateway, GPU, port, writable folders, and for vLLM the image, the model folder and the GPU inside the container), prints one line per item with OK, WARN or FAIL, shows all problems at once, and stops without loading a model. The exit code is 1 if anything failed. It goes through the same start scripts as a real job, so a job of a few minutes tries the start path before a long job waits in the queue.
+  * Comment: Why: 2026-12-26 a job that had waited almost a day ended after 21 seconds in the start script (Issue: javaHomeWarning). It checks what is used rather than whether environment variables are set: a missing variable may be harmless.
+  * Comment: A gateway that does not answer is a warning, since the worker keeps trying and a tunnel may be opened later. The key is not tried against the gateway.
+  * Comment: Built 2026-12-26 and tried with stand-ins for Slurm, the GPU and Apptainer; not yet run on a GPU node.
+
 * Feature: reverseWorker requires
   * Feature: workerProtocol
   * Feature: workerKeys
@@ -702,6 +708,8 @@ Open questions we investigate with measurements before anything is decided. We a
 * Feature: workerKeys requires Feature: keyStore
 * Feature: apiKeys requires Feature: keyStore
 * Feature: reverseWorker helps Goal: lowOperatingEffort
+* Feature: workerCheck helps Goal: lowOperatingEffort
+* Feature: workerCheck requires Feature: jobScript
 * Feature: reverseWorker helps Goal: honestAvailability
 * Feature: reverseWorker helps Goal: policyCompliance
 * Feature: workerKeys helps Goal: privacy
