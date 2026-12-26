@@ -304,7 +304,7 @@ login, no password, no sudo), sandboxed: no access to `/home`, a read-only syste
 |---|---|
 | `deploy/setup-service.sh` | one-time, idempotent: JDK 25 package, user `srv`, state directory; copies `settings.conf`, the key store and the log from `~/.config/modlypass/` and `~/.local/state/modlypass/` |
 | `deploy/deploy.sh` | builds one jar, installs it to `/srv/modlypass` (root-owned), installs `modlypass.service`, restarts |
-| `deploy/keys.sh` | key admin against the service's store: `deploy/keys.sh api-key new NAME`, `list`, `revoke NAME` |
+| `deploy/keys.sh` | key admin against the service's store: `deploy/keys.sh api-key new NAME`, `list`, `revoke NAME`, `revoke-all` (asks for `--yes`) |
 
 The service uses `/var/lib/modlypass` as its home directory, so its files are
 `/var/lib/modlypass/.config/modlypass/{settings.conf,keys}` and

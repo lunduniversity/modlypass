@@ -38,6 +38,26 @@ class KeyStoreTest extends munit.FunSuite {
     assert(revoke(f, Kind.Worker, "cosmos").isLeft)
   }
 
+  test("revoke-all: only that kind, only with --yes, and a copy that undoes it") {
+    val f = tempStore()
+    val students = List("s01", "s02").map(n => create(f, Kind.Api, n).toOption.get)
+    val worker = create(f, Kind.Worker, "w").toOption.get
+    val before = Files.readString(f)
+
+    assert(runAdmin(Admin.RevokeAll(Kind.Api, sure = false), f).toOption.get.head.startsWith("2 "))
+    assertEquals(Files.readString(f), before, "without --yes nothing changes")
+
+    val done = revokeAll(f, Kind.Api).toOption.get
+    assertEquals(done.revoked, 2)
+    for k <- students do assertEquals(check(f, Kind.Api, k), Right(None))
+    assertEquals(check(f, Kind.Worker, worker).map(_.map(_.name)), Right(Some("w")))
+    assertEquals(PosixFilePermissions.toString(Files.getPosixFilePermissions(done.copy)), "rw-------")
+    assert(revokeAll(f, Kind.Api).isLeft, "nothing left to revoke")
+
+    Files.move(done.copy, f, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    for k <- students do assert(check(f, Kind.Api, k).toOption.flatten.isDefined)
+  }
+
   test("a missing file is an empty store") {
     assertEquals(load(tempStore()), Right(Nil))
   }
@@ -58,6 +78,10 @@ class KeyStoreTest extends munit.FunSuite {
       Some(Right((admin = Admin.ListKeys(Kind.Worker), file = Path.of("/tmp/k")))))
     assertEquals(parseAdmin(Seq("api-key", "revoke", "s1")).flatMap(_.toOption).map(_.admin),
       Some(Admin.Revoke(Kind.Api, "s1")))
+    assertEquals(parseAdmin(Seq("api-key", "revoke-all")).flatMap(_.toOption).map(_.admin), Some(Admin.RevokeAll(Kind.Api, false)))
+    assertEquals(parseAdmin(Seq("api-key", "revoke-all", "--yes", "--keys", "/tmp/k")),
+      Some(Right((admin = Admin.RevokeAll(Kind.Api, true), file = Path.of("/tmp/k")))))
+    assert(parseAdmin(Seq("api-key", "revoke-all", "yes")).exists(_.isLeft))
     assert(parseAdmin(Seq("worker-key", "delete", "x")).exists(_.isLeft))
     assert(parseAdmin(Seq("worker-key")).exists(_.isLeft))
   }

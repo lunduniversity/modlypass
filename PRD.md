@@ -773,6 +773,8 @@ Open questions we investigate with measurements before anything is decided. We a
 
 * Feature: adminKeyCommand has
   * Spec: An admin command creates, lists and revokes keys, one per user.
+  * Spec: One command revokes all keys of one kind (revoke-all), so that every student key can be stopped at once in an emergency while the workers and the admin page keep working. Without --yes it only tells how many keys it would revoke. The store as it was is kept in a copy, to undo a mistake.
+  * Comment: revoke-all built 2026-12-26. The gateway reads the store at each request, so no restart is needed; requests already running finish.
 
 * Feature: perKeyConcurrency has
   * Spec: At most a configurable number of requests in flight per key (MAX_PER_KEY, default 2), also when the model has free slots. Further requests wait, at most MAX_WAITING_PER_KEY (default 8) per key; beyond that a request is refused at once with 429, so that one key cannot fill the queue.

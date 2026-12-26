@@ -70,6 +70,20 @@ object KeyStore {
       _ <- save(file, updated)
     yield ()
 
+  /** Revoke every key of this kind; keys of other kinds stay. The store as it was is first copied to
+    * a file beside it, so that a mistake can be undone. Returns how many, and the copy.
+    */
+  def revokeAll(file: Path, kind: Kind): Either[String, (revoked: Int, copy: Path)] =
+    for
+      entries <- load(file)
+      (gone, kept) = entries.partition(_.kind == kind)
+      _ <- Either.cond(gone.nonEmpty, (), s"no ${kind.label} keys in $file")
+      stamp = java.time.Instant.now().toString.filter(c => c.isLetterOrDigit)
+      copy = file.resolveSibling(s"${file.getFileName}.before-revoke-all-$stamp")
+      _ <- save(copy, entries)
+      _ <- save(file, kept)
+    yield (revoked = gone.size, copy = copy)
+
   /** The entry a presented key belongs to, if it is a valid key of this kind. Reads the file
     * each time, so a revoked key stops working at the next attempt.
     */
@@ -83,12 +97,15 @@ object KeyStore {
     case New(kind: Kind, name: String)
     case ListKeys(kind: Kind)
     case Revoke(kind: Kind, name: String)
+    case RevokeAll(kind: Kind, sure: Boolean)
   }
 
   val adminUsage: String =
     """usage: scala run gateway -- worker-key new NAME | worker-key list | worker-key revoke NAME [--keys FILE]
       |       api-key new NAME | api-key list | api-key revoke NAME [--keys FILE]   (one per student)
       |       admin-key new NAME | admin-key list | admin-key revoke NAME [--keys FILE]   (the admin page login)
+      |       any kind: revoke-all shows how many keys it would revoke; revoke-all --yes revokes them,
+      |       and leaves the other kinds and a copy of the old store
       |       default FILE ~/.config/modlypass/keys""".stripMargin
 
   private val kindWords: Map[String, Kind] =
@@ -104,6 +121,8 @@ object KeyStore {
         case Seq("new", name) => Right(Admin.New(kind, name))
         case Seq("list") => Right(Admin.ListKeys(kind))
         case Seq("revoke", name) => Right(Admin.Revoke(kind, name))
+        case Seq("revoke-all") => Right(Admin.RevokeAll(kind, sure = false))
+        case Seq("revoke-all", "--yes") => Right(Admin.RevokeAll(kind, sure = true))
         case _ => Left(adminUsage)
       admin.map(a => (admin = a, file = file))
     }
@@ -123,4 +142,11 @@ object KeyStore {
         }
       case Admin.Revoke(kind, name) =>
         revoke(file, kind, name).map(_ => List(s"revoked ${kind.label} key '$name'"))
+      case Admin.RevokeAll(kind, false) =>
+        load(file).map(es => List(
+          s"${es.count(_.kind == kind)} ${kind.label} key(s) in $file would be revoked; nothing is changed. To do it, add --yes"))
+      case Admin.RevokeAll(kind, true) =>
+        revokeAll(file, kind).map(r => List(
+          s"revoked ${r.revoked} ${kind.label} key(s); requests already running finish",
+          s"the store as it was: ${r.copy} (move it back to undo)"))
 }

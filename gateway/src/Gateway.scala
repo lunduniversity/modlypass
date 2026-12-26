@@ -5,7 +5,7 @@
 //
 //   scala run gateway -- [--bind 127.0.0.1|0.0.0.0] [--port N] [--backend URL] [--log FILE] [--config FILE]
 //   scala run gateway -- usage [--since YYYY-MM-DD] [--log FILE] [--config FILE]    what each key has used
-//   scala run gateway -- worker-key new NAME | worker-key list | worker-key revoke NAME [--keys FILE]
+//   scala run gateway -- worker-key new NAME | worker-key list | worker-key revoke NAME | worker-key revoke-all [--keys FILE]
 //
 // Settings: command line > config file (~/.config/modlypass/settings.conf, KEY=value) > defaults.
 // Security (iterations 0 to 2): listens on 127.0.0.1 by default. With --bind 0.0.0.0 (so that
