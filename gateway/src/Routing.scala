@@ -43,12 +43,16 @@ object Routing {
     case NoWorker  // no worker is connected: use the fallback backend, if any
   }
 
-  /** `waiting` and `waitingOfKey` count the requests that waited before this one came. */
+  /** `waiting` and `waitingOfKey` count the requests that waited before this one came. A key with
+    * nothing in the queue may always join it, also when it is full: otherwise the keys that fill
+    * the queue shut the others out. So the queue holds at most `maxWaiting` and one per key.
+    */
   def admit(workersConnected: Int, myTurn: Boolean, waiting: Int, maxWaiting: Int,
-      waitingOfKey: Int = 0, maxWaitingPerKey: Int = Int.MaxValue): Admission =
+      hasKey: Boolean = false, waitingOfKey: Int = 0, maxWaitingPerKey: Int = Int.MaxValue): Admission =
     if workersConnected == 0 then Admission.NoWorker
     else if myTurn then Admission.Go
-    else if waitingOfKey >= maxWaitingPerKey then Admission.KeyBusy
+    else if hasKey && waitingOfKey == 0 then Admission.Wait
+    else if hasKey && waitingOfKey >= maxWaitingPerKey then Admission.KeyBusy
     else if waiting >= maxWaiting then Admission.Busy
     else Admission.Wait
 

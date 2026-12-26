@@ -595,6 +595,10 @@ object Gateway {
           done = true
     (total = total, tail = tail)
 
+  /** What a user sees in the coding agent when no worker is connected and nothing listens at the
+    * fallback backend: a normal state, since the model runs as a batch job. */
+  val NoModel = "No model is running right now. It runs at a computing centre and is not always up; please try again later."
+
   private def forward(ex: Exchange, target: URI, requestBody: Array[Byte], facts: (model: Option[String], stream: Option[Boolean])): Outcome =
     val t0 = System.nanoTime()
     val builder = HttpRequest.newBuilder(target)
@@ -605,10 +609,14 @@ object Gateway {
 
     val response =
       try Right(client.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream()))
-      catch case e: Exception => Left(s"backend unreachable: ${e.getClass.getSimpleName}: ${e.getMessage}")
+      catch
+        case _: java.net.ConnectException => Left((status = 503, message = NoModel))
+        case e: Exception =>
+          println(s"[gateway] fallback backend failed: ${e.getClass.getSimpleName}: ${e.getMessage}")
+          Left((status = 502, message = "the model server failed to answer; try again in a minute"))
 
     response match
-      case Left(err) => respond(ex, 502, s"""{"error":${jsonString(err)}}""").copy(model = facts.model, stream = facts.stream)
+      case Left(err) => respond(ex, err.status, s"""{"error":${jsonString(err.message)}}""").copy(model = facts.model, stream = facts.stream)
       case Right(res) =>
         val contentType = res.headers().firstValue("Content-Type").map(ct => Seq("Content-Type" -> ct)).orElse(Seq())
         val out = ex.startStream(res.statusCode(), contentType :+ ("Cache-Control" -> "no-cache"))

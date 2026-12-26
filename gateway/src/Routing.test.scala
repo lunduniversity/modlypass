@@ -16,8 +16,11 @@ class RoutingTest extends munit.FunSuite {
     assertEquals(admit(1, myTurn = true, waiting = 20, maxWaiting = 20), Admission.Go) // those before it are at their cap
     assertEquals(admit(1, myTurn = false, waiting = 19, maxWaiting = 20), Admission.Wait)
     assertEquals(admit(1, myTurn = false, waiting = 20, maxWaiting = 20), Admission.Busy)
-    assertEquals(admit(1, myTurn = false, waiting = 8, maxWaiting = 20, waitingOfKey = 8, maxWaitingPerKey = 8), Admission.KeyBusy)
-    assertEquals(admit(1, myTurn = false, waiting = 8, maxWaiting = 20, waitingOfKey = 7, maxWaitingPerKey = 8), Admission.Wait)
+    assertEquals(admit(1, myTurn = false, waiting = 8, maxWaiting = 20, hasKey = true, waitingOfKey = 8, maxWaitingPerKey = 8), Admission.KeyBusy)
+    assertEquals(admit(1, myTurn = false, waiting = 8, maxWaiting = 20, hasKey = true, waitingOfKey = 7, maxWaitingPerKey = 8), Admission.Wait)
+    // A full queue: a key that already waits is refused, one that does not may still join.
+    assertEquals(admit(1, myTurn = false, waiting = 20, maxWaiting = 20, hasKey = true, waitingOfKey = 1, maxWaitingPerKey = 8), Admission.Busy)
+    assertEquals(admit(1, myTurn = false, waiting = 20, maxWaiting = 20, hasKey = true, waitingOfKey = 0, maxWaitingPerKey = 8), Admission.Wait)
   }
 
   val (a, b, c) = (Option("a"), Option("b"), Option("c"))

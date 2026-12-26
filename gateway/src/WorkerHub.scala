@@ -67,8 +67,8 @@ final class WorkerHub(limits: WorkerHub.Limits = WorkerHub.Limits(), log: String
     val before = queue
     queue = queue :+ me
     try
-      val perKey = if key.isEmpty then Int.MaxValue else limits.maxWaitingPerKey
-      Routing.admit(workers.size, turnFor(me).isDefined, before.size, limits.maxWaiting, before.count(_.key == key), perKey) match
+      Routing.admit(workers.size, turnFor(me).isDefined, before.size, limits.maxWaiting,
+          key.isDefined, before.count(_.key == key), limits.maxWaitingPerKey) match
         case Admission.NoWorker => Left(Refusal.NoWorker)
         case Admission.Busy => Left(Refusal.Busy)
         case Admission.KeyBusy => Left(Refusal.KeyBusy)

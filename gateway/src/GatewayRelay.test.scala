@@ -110,11 +110,14 @@ class GatewayRelayTest extends munit.FunSuite {
       backend.stop()
   }
 
-  test("backend down: relay answers 502 and health 503") {
+  test("no worker and no backend: relay answers 503 with a message a student understands, and health 503") {
     val logFile = Files.createTempDirectory("modlypass-gw").resolve("gateway.log")
     val gw = Gateway.serve(Gateway.Settings("127.0.0.1", 0, URI.create("http://127.0.0.1:1"), logFile))
     try
-      assertEquals(send(gw.port, "/modlypass/v1/chat/completions", "POST", "{}").statusCode(), 502)
+      for res <- List(send(gw.port, "/modlypass/v1/chat/completions", "POST", "{}"), send(gw.port, "/modlypass/v1/models")) do
+        assertEquals(res.statusCode(), 503)
+        assertEquals(ujson.read(res.body())("error").str, Gateway.NoModel)
+        assert(!res.body().contains("Exception"))
       assertEquals(send(gw.port, "/modlypass/health").statusCode(), 503)
     finally gw.stop()
   }

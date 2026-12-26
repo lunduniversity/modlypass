@@ -69,8 +69,9 @@ object Share {
 
   val usage: String =
     """       loadtest share --gateway URL --key-dir DIR --model NAME [options]     fairness between keys
-      |  --key-dir DIR       one file per API key (mode 600), named by client; the first by name is greedy
-      |  --greedy N          the greedy client's requests at once (default 12); the others have one
+      |  --key-dir DIR       one file per API key (mode 600), named by client
+      |  --greedy N          a greedy client's requests at once (default 12); the others have one
+      |  --greedy-clients N  how many of the clients, first by name, are greedy (default 1)
       |  --seconds N         default 30
       |  --prompt-tokens N   about how long each prompt is (default 500)
       |  --max-tokens N      the most tokens in a reply, so that a turn costs about the same (default 200)""".stripMargin
@@ -81,6 +82,7 @@ object Share {
       model <- o.get("model").toRight("--model is missing")
       dir <- o.get("key-dir").map(os.Path(_, os.pwd)).filter(os.isDir(_)).toRight("--key-dir must be a directory")
       greedy <- o.getOrElse("greedy", "12").toIntOption.filter(_ > 0).toRight("--greedy must be a whole number above 0")
+      greedyClients <- o.getOrElse("greedy-clients", "1").toIntOption.filter(_ >= 0).toRight("--greedy-clients must be a whole number")
       seconds <- o.getOrElse("seconds", "30").toDoubleOption.filter(_ > 0).toRight("--seconds must be a number above 0")
       prompt <- o.getOrElse("prompt-tokens", "500").toIntOption.filter(_ > 0).toRight("--prompt-tokens must be a whole number above 0")
       most <- o.getOrElse("max-tokens", "200").toIntOption.filter(_ > 0).toRight("--max-tokens must be a whole number above 0")
@@ -89,6 +91,6 @@ object Share {
       keys <- files.foldLeft[Either[String, List[(String, String)]]](Right(Nil))((acc, p) =>
         acc.flatMap(ks => Main.readKey(p).map(k => ks :+ (p.last -> k))))
     yield
-      val clients = keys.zipWithIndex.map { case ((name, key), i) => Client(name, key, if i == 0 then greedy else 1) }
+      val clients = keys.zipWithIndex.map { case ((name, key), i) => Client(name, key, if i < greedyClients then greedy else 1) }
       println(report(clients, run(gateway, model, clients, seconds, prompt, most)))
 }

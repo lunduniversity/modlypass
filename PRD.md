@@ -331,6 +331,7 @@ Open questions we investigate with measurements before anything is decided. We a
 * Issue: toolCallParsing relatesTo Issue: smarterModel
 
 * Issue: noWorkerError has
+  * Comment: noModelMessage built 2026-12-26: with no worker and nothing listening at the fallback backend, every model request gets 503 and a plain sentence that no model is running and to try again later. Open: dropTunnelFallback and workerUpHint.
   * Spec: When no worker is connected, the gateway relays the request to the fallback backend URL (the teacher's old SSH tunnel), nothing listens there, and the student gets 500 with only the text "ConnectException", which says nothing about what is wrong or what to do. Investigate what a student should see when no model is running, and whether the fallback backend should stay.
   * Why: The worker runs as a batch job and is not always up (it may wait hours in the queue), so this is a normal situation for students, not a rare fault.
   * Comment: Seen 2026-12-13 in OpenCode on the demo laptop while the worker job waited in the queue: the model was listed, then "ConnectException: null". The health page said 0 workers.
@@ -777,7 +778,7 @@ Open questions we investigate with measurements before anything is decided. We a
   * Comment: revoke-all built 2026-12-26. The gateway reads the store at each request, so no restart is needed; requests already running finish.
 
 * Feature: perKeyConcurrency has
-  * Spec: At most a configurable number of requests in flight per key (MAX_PER_KEY, default 2), also when the model has free slots. Further requests wait, at most MAX_WAITING_PER_KEY (default 8) per key; beyond that a request is refused at once with 429, so that one key cannot fill the queue.
+  * Spec: At most a configurable number of requests in flight per key (MAX_PER_KEY, default 2), also when the model has free slots. Further requests wait, at most MAX_WAITING_PER_KEY (default 8) per key; beyond that a request is refused at once with 429, so that one key cannot fill the queue. A key with nothing in the queue may always join it, also when the queue as a whole is full (100), so that many greedy keys together cannot shut a student out.
   * Comment: Built 2026-12-26. The default was 1 in the plan; 2 because OpenCode sends two requests at once when a session starts (the first answer and the session title), seen in the load test's dry run.
   * Comment: Requests without a key (loopback only) have no cap and count as one key in the fair queue, so load tests over an SSH tunnel work as before (see Feature: keyOnLoopback).
 
@@ -844,6 +845,7 @@ Open questions we investigate with measurements before anything is decided. We a
 
 * Test: greedyKey has
   * Spec: One key with many requests at once and several keys with one each ask for answers without pause (loadtest share). Every key gets about the same part of the reply tokens, no ordinary key is refused, and the total is no lower than without the fair queue.
+  * Comment: Class-sized runs 2026-12-26 with the fake model server, 25 keys and 20 slots: with 3 greedy keys (10 requests at once each) no ordinary key was refused and their median wait was about 1 s. With 15 greedy keys the full queue shut out ordinary keys (one got no answer at all), which led to the rule that a key with nothing in the queue may always join it.
   * Comment: Passed 2026-12-26 with the fake model server. To do on a real GPU, with fewer slots than requests (Feature: slotLimit).
 
 * Test: twoClientsConcurrently verifies Goal: fairSharing
