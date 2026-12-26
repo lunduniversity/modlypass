@@ -17,9 +17,14 @@ class UsageTest extends munit.FunSuite {
     val log = List(line("a"), line("a", total = 9000, wait = "5000ms"), line("a", 429, tokens = "-"), line("a", 502, tokens = "-"),
       line("b", total = 20000, wait = "0ms"), line("a", day = "2027-01-17"))
     assertEquals(Usage.sums(log.flatMap(Usage.parse), Some("2027-01-18")), List(
-      Usage.Sum("b", 1, 0, 0, 100, 10, 20, 0, 0),
-      Usage.Sum("a", 2, 1, 1, 200, 20, 6, 1000, 5000)))
+      Usage.Sum("b", 1, 0, 0, 0, 100, 10, 20, 0, 0),
+      Usage.Sum("a", 2, 0, 1, 1, 200, 20, 6, 1000, 5000)))
     assertEquals(Usage.sums(log.flatMap(Usage.parse), None).find(_.user == "a").map(_.answered), Some(3))
+  }
+
+  test("a reply that was cut or that the user stopped is not an answer, but its slot time counts") {
+    val log = List("done", "cut", "gone").map(e => line("a").replace(" bytes=9", s" bytes=9 end=$e")) :+ line("a", 499, total = 0, wait = "-", tokens = "-")
+    assertEquals(Usage.sums(log.flatMap(Usage.parse), None).map(s => (s.answered, s.cut, s.slotSeconds)), List((1, 3, 6L)))
   }
 
   test("old log lines without wait, and an empty log") {

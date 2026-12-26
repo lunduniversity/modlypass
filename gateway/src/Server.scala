@@ -33,10 +33,23 @@ object Server {
     def remoteAddress: InetAddress = InetAddress.getByName(Request.getRemoteAddr(request))
     def readBody(): Array[Byte] = Content.Source.asInputStream(request).readAllBytes()
 
-    /** True once the server has noticed that the client's connection failed. Best effort: a
-      * silent client may only be noticed at the next write.
+    /** True if the client has closed the connection. Jetty does not tell while a handler is busy,
+      * so this looks at the connection itself, without waiting. Call it only when the whole body has
+      * been read. A client that sends its next request before this reply (HTTP pipelining, which
+      * neither browsers, coding agents nor reverse proxies do) would lose a byte here, so its
+      * connection is closed instead.
       */
-    def clientGone: Boolean = gone
+    def clientGone: Boolean =
+      if !gone then
+        val end = request.getConnectionMetaData.getConnection.getEndPoint
+        try
+          val none = java.nio.ByteBuffer.allocate(1)
+          none.limit(0) // empty, with room for one byte, as Jetty's fill wants it
+          val n = end.fill(none)
+          if n > 0 then end.close()
+          gone = n != 0
+        catch case _: java.io.IOException => gone = true
+      gone
 
     /** A whole reply. For HEAD only the headers are sent. Returns the number of body bytes sent. */
     def respond(status: Int, contentType: String, body: String, headers: Seq[(String, String)] = Nil): Long =

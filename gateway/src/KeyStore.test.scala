@@ -95,4 +95,17 @@ class KeyStoreTest extends munit.FunSuite {
     assert(listed.head.startsWith("cosmos\tcreated "))
     assert(!listed.head.contains(sha256Hex(out.last)))
   }
+
+  test("a key made while revoke-all runs: neither lost nor are revoked keys back") {
+    var lost = 0; var back = 0
+    for _ <- 1 to 50 do
+      val f = Files.createTempDirectory("ks").resolve("keys")
+      for i <- 1 to 25 do create(f, Kind.Api, s"s$i")
+      val t = Concurrent.run { create(f, Kind.Worker, "w") }
+      revokeAll(f, Kind.Api); t.join()
+      val es = load(f).toOption.get
+      if !es.exists(_.name == "w") then lost += 1
+      if es.exists(_.kind == Kind.Api) then back += 1
+    assertEquals((lost, back), (0, 0))
+  }
 }

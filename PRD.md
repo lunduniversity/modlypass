@@ -681,6 +681,7 @@ Open questions we investigate with measurements before anything is decided. We a
 * Feature: requestCancel has
   * Spec: When a client goes away during a reply, the gateway sends cancel for that request and frees the slot at once. The worker stops its request to the model server and answers with end or failed. A waiting request whose client goes away is removed from the queue.
   * Why: Otherwise the GPU keeps generating an answer nobody reads while others wait.
+  * Comment: Improved 2026-12-26 after a review with failing tests: the web server does not tell a busy handler that its client has left, so a request whose user pressed stop stayed in the queue (up to 5 minutes) or kept its slot until the first token, and with a cap per key it blocked that user's next requests. The gateway now looks at the client's connection every second while it waits, in the queue and for the model, and then leaves the queue or cancels on the worker. To check behind the reverse proxy, which must close its connection to the gateway when the client leaves.
 
 * Feature: keyStore has
   * Spec: One store for all secrets the gateway accepts, each with a kind (worker key or API key), a name and a creation date. Keys are 32 random bytes written as text with a prefix per kind (mpw_ for worker keys, mpk_ for API keys), shown once when created. The gateway stores only a SHA-256 hash, in a file readable only by its owner, compares in constant time, and reads the file again at each connection attempt so a revoked key stops working at the next reconnect. Admin commands create, list and revoke keys.
@@ -775,12 +776,12 @@ Open questions we investigate with measurements before anything is decided. We a
 * Feature: adminKeyCommand has
   * Spec: An admin command creates, lists and revokes keys, one per user.
   * Spec: One command revokes all keys of one kind (revoke-all), so that every student key can be stopped at once in an emergency while the workers and the admin page keep working. Without --yes it only tells how many keys it would revoke. The store as it was is kept in a copy, to undo a mistake.
-  * Comment: revoke-all built 2026-12-26. The gateway reads the store at each request, so no restart is needed; requests already running finish.
+  * Comment: revoke-all built 2026-12-26. The gateway reads the store at each request, so no restart is needed; requests already running or queued finish. The commands that change the store lock it, so a key made at the same moment is not lost and cannot bring revoked keys back.
 
 * Feature: perKeyConcurrency has
   * Spec: At most a configurable number of requests in flight per key (MAX_PER_KEY, default 2), also when the model has free slots. Further requests wait, at most MAX_WAITING_PER_KEY (default 8) per key; beyond that a request is refused at once with 429, so that one key cannot fill the queue. A key with nothing in the queue may always join it, also when the queue as a whole is full (100), so that many greedy keys together cannot shut a student out.
   * Comment: Built 2026-12-26. The default was 1 in the plan; 2 because OpenCode sends two requests at once when a session starts (the first answer and the session title), seen in the load test's dry run.
-  * Comment: Requests without a key (loopback only) have no cap and count as one key in the fair queue, so load tests over an SSH tunnel work as before (see Feature: keyOnLoopback).
+  * Comment: Requests without a key (loopback only) have no cap and count as one key in the fair queue, so load tests over an SSH tunnel work as before (see Feature: keyOnLoopback). The model list (GET) is treated the same way, so that a coding agent can start while its user's requests run.
 
 * Feature: fairQueue has
   * Spec: Waiting requests are served in turn between keys, not first come first served. A free slot goes to the key with the fewest requests in flight, then to the one whose last turn was longest ago; within a key the oldest request goes first.
@@ -799,7 +800,7 @@ Open questions we investigate with measurements before anything is decided. We a
 
 * Feature: perKeyUsage has
   * Spec: The metadata log records the key's owner and how long each request waited in the queue, and usage can be summed per user.
-  * Comment: Built 2026-12-26: the command usage [--since DATE] prints one line per key name: answered, refused and failed requests, prompt and reply tokens, seconds a worker slot was held (without the wait), and median and longest wait. It reads only the metadata log. With a model server that works on many requests at once, slot seconds are not GPU-seconds (Issue: fairMeasure).
+  * Comment: Built 2026-12-26: the command usage [--since DATE] prints one line per key name: answered, cut (stopped by the user, or ended too early), refused and failed requests, prompt and reply tokens, seconds a worker slot was held (without the wait), and median and longest wait. It reads only the metadata log. With a model server that works on many requests at once, slot seconds are not GPU-seconds (Issue: fairMeasure).
 
 * Feature: workerStatus has
   * Spec: Each worker sends a status message over its gateway connection about every 30 seconds: GPU use and memory, the loaded model and context length, the Slurm job's id and end time, the project user's own jobs in the queue (running and waiting, with expected start), requests served and uptime. The gateway keeps the latest status per worker. Never prompt or reply content, never other users' jobs.

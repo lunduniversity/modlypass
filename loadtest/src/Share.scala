@@ -12,11 +12,12 @@ object Share {
 
   /** One client asks again and again until the time is up; only whole replies and refusals count. */
   private def ask(http: HttpClient, gateway: String, model: String, c: Client, until: Long, promptTokens: Int, maxTokens: Int): List[Record] =
-    val body = ujson.Obj("model" -> model, "stream" -> true, "stream_options" -> ujson.Obj("include_usage" -> true),
+    def body = ujson.Obj("model" -> model, "stream" -> true, "stream_options" -> ujson.Obj("include_usage" -> true),
       "max_tokens" -> maxTokens, "chat_template_kwargs" -> ujson.Obj("enable_thinking" -> false),
       "messages" -> ujson.Arr(ujson.Obj("role" -> "user", "content" ->
         ("Explain in detail, method by method, what this code does.\n" + Main.filler(promptTokens, System.nanoTime()))))).render()
-    val request = HttpRequest.newBuilder(URI.create(s"$gateway/v1/chat/completions")).timeout(java.time.Duration.ofMinutes(10))
+    // A new prompt each time, or a real server would reuse the last one from its prefix cache.
+    def request = HttpRequest.newBuilder(URI.create(s"$gateway/v1/chat/completions")).timeout(java.time.Duration.ofMinutes(10))
       .header("Content-Type", "application/json").header("Authorization", s"Bearer ${c.key}")
       .POST(HttpRequest.BodyPublishers.ofString(body)).build()
     val records = List.newBuilder[Record]

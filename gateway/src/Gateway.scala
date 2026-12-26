@@ -186,6 +186,7 @@ object Gateway {
     stream: Option[Boolean] = None,
     usage: Option[(promptTokens: Int, completionTokens: Int)] = None,
     user: Option[String] = None, // the API key's name, never the key
+    end: Option[String] = None, // how a worker's reply ended: done, gone or cut
     waitMs: Option[Long] = None // in the queue, part of totalMs; None if the request never reached a worker
   )
 
@@ -206,6 +207,7 @@ object Gateway {
       s"total=${e.totalMs}ms",
       s"wait=${e.waitMs.map(ms => s"${ms}ms").getOrElse("-")}",
       s"bytes=${e.bytes}",
+      s"end=${e.end.getOrElse("-")}",
       s"model=${e.model.map(safeToken).getOrElse("-")}",
       s"stream=${e.stream.map(_.toString).getOrElse("-")}",
       s"prompt_tokens=${e.usage.map(_.promptTokens.toString).getOrElse("-")}",
@@ -343,6 +345,7 @@ object Gateway {
     usage: Option[(promptTokens: Int, completionTokens: Int)] = None,
     user: Option[String] = None,
     waitMs: Option[Long] = None,
+    end: Option[String] = None,
     quiet: Boolean = false // not logged: the admin page reloading itself
   )
 
@@ -439,7 +442,8 @@ object Gateway {
       stream = result.stream,
       usage = result.usage,
       user = result.user,
-      waitMs = result.waitMs
+      waitMs = result.waitMs,
+      end = result.end
     ))
     println(s"[gateway] $line")
     appendLog(s.logFile, line)
@@ -520,7 +524,7 @@ object Gateway {
         val requestBody = ex.readBody()
         val facts = requestFacts(requestBody)
         def withFacts(o: Outcome) = o.copy(model = facts.model, stream = facts.stream)
-        val got = hub.acquire(user, () => ex.clientGone)
+        val got = hub.acquire(if ex.method == "GET" then None else user, () => ex.clientGone) // the model list is not held by the cap
         val waitMs = (System.nanoTime() - t0) / 1000000
         got match
           case Left(WorkerHub.Refusal.NoWorker) => forward(ex, target, requestBody, facts)
@@ -549,7 +553,11 @@ object Gateway {
       case Left(msg) => respond(ex, 400, s"""{"error":${jsonString(msg)}}""")
       case Right(json) =>
         val (id, events) = hub.submit(slot, ex.method, path, json)
-        events.takeWithin(limits.firstEventWithin) match
+        val clientLeft = Outcome(status = 499, bytes = 0L, firstByteMs = -1L)
+        try nextEvent(ex, events, limits.firstEventWithin) match
+          case None if ex.clientGone =>
+            hub.cancel(worker, id)
+            clientLeft
           case None =>
             hub.cancel(worker, id)
             respond(ex, 504, """{"error":"the model did not answer in time"}""")
@@ -558,26 +566,41 @@ object Gateway {
           case Some(Event.Started(status, contentType)) =>
             val out = ex.startStream(status, Seq("Content-Type" -> contentType, "Cache-Control" -> "no-cache"))
             val firstByteMs = (System.nanoTime() - t0) / 1000000
-            val streamed = streamEvents(events, out, limits.betweenEvents, () => hub.cancel(worker, id))
-            Outcome(status = status, bytes = streamed.total, firstByteMs = firstByteMs, usage = usageFromTail(streamed.tail))
+            val streamed = streamEvents(ex, events, out, limits.betweenEvents, () => hub.cancel(worker, id))
+            Outcome(status = status, bytes = streamed.total, firstByteMs = firstByteMs, usage = usageFromTail(streamed.tail), end = Some(streamed.end))
           case Some(_) =>
             // Data or Done before Started breaks PROTOCOL.md rule 3.
             hub.cancel(worker, id)
             respond(ex, 502, """{"error":"the model worker broke the protocol"}""")
+        catch case _: java.io.IOException => // the client left just as the reply began
+          hub.cancel(worker, id)
+          clientLeft
+
+  /** The next event, or None when `within` has passed or the client has left, whichever is first. */
+  private def nextEvent(ex: Exchange, events: Concurrent.Fifo[WorkerHub.Event], within: FiniteDuration): Option[WorkerHub.Event] =
+    val deadline = System.nanoTime() + within.toNanos
+    @annotation.tailrec
+    def loop(): Option[WorkerHub.Event] =
+      val left = deadline - System.nanoTime()
+      if left <= 0 then None
+      else events.takeWithin(FiniteDuration(math.min(left, 1000000000L), "ns")) match
+        case None => if ex.clientGone then None else loop()
+        case event => event
+    loop()
 
   /** Write Data events to the client until Done; stop early (and cancel) if the client is gone,
     * the worker fails or is lost, or nothing arrives in time. Keeps the end of the reply for
-    * the token counts.
+    * the token counts, and how it ended: done, gone (the client left) or cut (anything else).
     */
-  private def streamEvents(events: Concurrent.Fifo[WorkerHub.Event], out: java.io.OutputStream,
-      within: FiniteDuration, cancel: () => Unit): (total: Long, tail: String) =
+  private def streamEvents(ex: Exchange, events: Concurrent.Fifo[WorkerHub.Event], out: java.io.OutputStream,
+      within: FiniteDuration, cancel: () => Unit): (total: Long, tail: String, end: String) =
     import WorkerHub.Event
     // Local mutation: a read-and-write loop, as in pipe.
     var total = 0L
     var tail = ""
-    var done = false
-    while !done do
-      events.takeWithin(within) match
+    var end = ""
+    while end.isEmpty do
+      nextEvent(ex, events, within) match
         case Some(Event.Data(text)) =>
           val bytes = text.getBytes(java.nio.charset.StandardCharsets.UTF_8)
           try
@@ -587,13 +610,13 @@ object Gateway {
             tail = (tail + text).takeRight(TailBytes)
           catch case _: java.io.IOException =>
             cancel()
-            done = true
-        case Some(Event.Done) => done = true
-        case Some(_) => done = true // Failed or Lost after the start: the reply is cut short
+            end = "gone"
+        case Some(Event.Done) => end = "done"
+        case Some(_) => end = "cut" // Failed or Lost after the start: the reply is cut short
         case None =>
           cancel()
-          done = true
-    (total = total, tail = tail)
+          end = if ex.clientGone then "gone" else "cut"
+    (total = total, tail = tail, end = end)
 
   /** What a user sees in the coding agent when no worker is connected and nothing listens at the
     * fallback backend: a normal state, since the model runs as a batch job. */

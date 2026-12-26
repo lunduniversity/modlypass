@@ -90,7 +90,7 @@ class GatewayTest extends munit.FunSuite {
     val e = Entry(java.time.Instant.parse("2026-11-28T16:00:00Z"), "POST", "/modlypass/v1/chat/completions",
       200, 641, 1801, 19564, "127.0.0.1", Some("qwen3-coder:30b"), Some(true), Some((promptTokens = 8500, completionTokens = 120)))
     assertEquals(logLine(e),
-      "2026-11-28T16:00:00Z POST /modlypass/v1/chat/completions status=200 ttfb=641ms total=1801ms wait=- bytes=19564 " +
+      "2026-11-28T16:00:00Z POST /modlypass/v1/chat/completions status=200 ttfb=641ms total=1801ms wait=- bytes=19564 end=- " +
         "model=qwen3-coder:30b stream=true prompt_tokens=8500 completion_tokens=120 from=127.0.0.1 user=-")
     val bare = logLine(e.copy(model = None, stream = None, usage = None))
     assert(bare.contains("model=- stream=- prompt_tokens=- completion_tokens=-"), bare)

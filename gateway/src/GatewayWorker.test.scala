@@ -401,4 +401,155 @@ class GatewayWorkerTest extends munit.FunSuite {
       assertEquals(silent.awaitClose(), Some(1008))
     }
   }
+
+  // ---------- clients that leave, workers that vanish ----------
+
+  /** A raw client whose hang-up is under the test's control. */
+  def raw(port: Int, key: String): java.net.Socket =
+    val so = java.net.Socket("127.0.0.1", port)
+    val b = chatBody.getBytes("UTF-8")
+    so.getOutputStream.write((s"POST /modlypass/v1/chat/completions HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer $key\r\nContent-Type: application/json\r\nContent-Length: ${b.length}\r\n\r\n").getBytes ++ b)
+    so.getOutputStream.flush()
+    so
+  def rst(so: java.net.Socket): Unit = { so.setSoLinger(true, 0); so.close() }
+
+  for (how, hang) <- List[(String, java.net.Socket => Unit)]("FIN" -> (_.close()), "RST" -> rst) do
+    test(s"client closes with $how: hang up while waiting leaves the queue") {
+      withHub() { (port, hub) =>
+        val w = connected(port); val a = apiKey(port, "a")
+        post(port, key = apiKey(port, "b")); w.nextRequest()
+        val so = raw(port, a)
+        assert(eventually(hub.status.waiting == 1))
+        hang(so)
+        assert(eventually(hub.status.waiting == 0, 6.seconds), "still waiting after 6 s")
+      }
+    }
+    test(s"client closes with $how: hang up with a slot but before Start frees the slot") {
+      withHub() { (port, hub) =>
+        val w = connected(port); val so = raw(port, apiKey(port, "a"))
+        w.nextRequest(); hang(so)
+        assert(eventually(hub.views.head.busy == 0, 6.seconds), "slot still held after 6 s")
+      }
+    }
+    test(s"client closes with $how: hang up before Start, then the worker starts: it gets a cancel") {
+      withHub() { (port, hub) =>
+        val w = connected(port); val so = raw(port, apiKey(port, "a"))
+        val r = w.nextRequest(); hang(so); Thread.sleep(300)
+        w.send(ToGateway.Start(r.id, 200, "text/event-stream"))
+        var got = Option.empty[ToWorker]
+        for _ <- 1 to 30 if got.isEmpty do { w.send(ToGateway.Chunk(r.id, "data: x\n\n")); got = w.next(100.millis) }
+        assertEquals(got, Some(ToWorker.Cancel(r.id)))
+      }
+    }
+
+  test("GET models with the key at its cap answers although slots are free") {
+    withHub() { (port, _) =>
+      val w = connected(port, 8); val a = apiKey(port, "a")
+      post(port, key = a); post(port, key = a); w.nextRequest(); w.nextRequest()
+      http.sendAsync(HttpRequest.newBuilder(URI.create(s"http://127.0.0.1:$port/modlypass/v1/models")).header("Authorization", s"Bearer $a").build(), HttpResponse.BodyHandlers.ofString())
+      assert(w.next(3.seconds).isDefined, "models request held back")
+    }
+  }
+
+  test("a client known to be gone does not take a slot") {
+    withHub() { (port, hub) =>
+      val w = connected(port); assert(eventually(hub.status.workers == 1))
+      assertEquals(hub.acquire(Some("a"), () => true).isLeft, true)
+    }
+  }
+
+  test("worker lost mid-stream: client sees an error, usage does not count it as answered") {
+    withGateway() { (gw, log) =>
+      val w = connected(gw.port); val reply = post(gw.port, key = apiKey(gw.port, "a"))
+      val r = w.nextRequest()
+      w.send(ToGateway.Start(r.id, 200, "text/event-stream")); w.send(ToGateway.Chunk(r.id, sse.head + "\n\n"))
+      Thread.sleep(200); w.ws.sendClose(1000, "x").join()
+      assert(eventually(Files.exists(log) && Files.readString(log).contains("user=a")))
+      val s = Usage.sums(Files.readString(log).linesIterator.flatMap(Usage.parse).toList, None)
+      assertEquals(s.head.answered, 0)
+    }
+  }
+
+  test("worker lost with a full event buffer: Lost still arrives") {
+    withHub(WorkerHub.Limits(maxBufferedEvents = 4)) { (port, hub) =>
+      val w = connected(port); assert(eventually(hub.status.workers == 1))
+      val slot = hub.acquire(Some("a"), () => false).toOption.get
+      val (id, ev) = hub.submit(slot, "POST", "/v1/x", ujson.Null)
+      w.send(ToGateway.Start(id, 200, "t")); for _ <- 1 to 3 do w.send(ToGateway.Chunk(id, "x"))
+      assert(eventually(ev.size == 4)); w.ws.sendClose(1000, "x").join()
+      assert(eventually(hub.status.workers == 0)); Thread.sleep(200)
+      assert(ev.drain().contains(WorkerHub.Event.Lost))
+    }
+  }
+
+  test("stress: caps hold, all are served, nothing leaks, also with workers coming and going") {
+    withHub() { (port, hub) =>
+      val w = connected(port, 3); val churn = connected(port, 2)
+      assert(eventually(hub.status.workers == 2))
+      val now = java.util.concurrent.ConcurrentHashMap[String, java.util.concurrent.atomic.AtomicInteger]()
+      val over = java.util.concurrent.atomic.AtomicInteger(); val got = java.util.concurrent.atomic.AtomicInteger(); val not = java.util.concurrent.atomic.AtomicInteger()
+      val ts = for k <- 1 to 10; t <- 1 to 5 yield Concurrent.run {
+        val rnd = scala.util.Random(k * 100 + t); val n = now.computeIfAbsent(s"k$k", _ => java.util.concurrent.atomic.AtomicInteger())
+        for _ <- 1 to 40 do
+          val gone = rnd.nextInt(10) == 0
+          hub.acquire(Some(s"k$k"), () => gone) match
+            case Right(s) =>
+              if n.incrementAndGet() > 2 then over.incrementAndGet()
+              Thread.sleep(rnd.nextInt(4)); n.decrementAndGet(); hub.release(s); hub.release(s); got.incrementAndGet()
+            case Left(_) => not.incrementAndGet()
+      }
+      Thread.sleep(300); churn.ws.sendClose(1000, "x").join(); val again = connected(port, 2)
+      ts.foreach(_.join(60000))
+      assertEquals((over.get, got.get + not.get, hub.status.waiting, hub.views.map(_.busy).sum), (0, 2000, 0, 0))
+      for k <- 1 to 10 do
+        val s = List.fill(2)(hub.acquire(Some(s"k$k"), () => false)); assert(s.forall(_.isRight), s"k$k leaked"); s.foreach(_.foreach(hub.release))
+    }
+  }
+
+  test("two hang-ups before Start: the key's next request gets a free slot") {
+    withHub() { (port, hub) =>
+      val w = connected(port, 8); val a = apiKey(port, "a")
+      for _ <- 1 to 2 do { val so = raw(port, a); w.nextRequest(); so.close() }
+      post(port, key = a)
+      var next = Option.empty[ToWorker]
+      for _ <- 1 to 6 if !next.exists(_.isInstanceOf[ToWorker.Request]) do next = w.next(1.second)
+      assert(next.exists(_.isInstanceOf[ToWorker.Request]))
+    }
+  }
+  test("eight hang-ups while waiting: the key's next request is not refused") {
+    withHub() { (port, hub) =>
+      val w = connected(port, 1); val a = apiKey(port, "a")
+      post(port, key = apiKey(port, "b")); w.nextRequest()
+      for _ <- 1 to 8 do raw(port, a).close()
+      Thread.sleep(2500)
+      val r = post(port, key = a)
+      val st = scala.util.Try(r.get(2, java.util.concurrent.TimeUnit.SECONDS).statusCode())
+      assert(st.isFailure, st)
+    }
+  }
+
+  for (how, hang) <- List[(String, java.net.Socket => Unit)]("FIN" -> (_.close()), "RST" -> rst) do
+    test(s"client closes with $how: after the reply began but before any token, the worker gets a cancel and the slot is free") {
+      withHub() { (port, hub) =>
+        val w = connected(port); val so = raw(port, apiKey(port, "a"))
+        val r = w.nextRequest()
+        w.send(ToGateway.Start(r.id, 200, "text/event-stream"))
+        so.getInputStream.read() // the headers have come
+        hang(so)
+        assertEquals(w.next(6.seconds), Some(ToWorker.Cancel(r.id)))
+        assert(eventually(hub.views.head.busy == 0))
+      }
+    }
+
+  test("a client that waits in silence is not taken for one that left") {
+    withHub() { (port, hub) =>
+      val w = connected(port); val a = apiKey(port, "a")
+      val first = post(port, key = a); val r1 = w.nextRequest()
+      val second = post(port, key = a)
+      Thread.sleep(2500) // several looks at both connections
+      assertEquals((hub.status.waiting, hub.views.head.busy), (1, 1))
+      w.answer(r1.id, sse); w.answer(w.nextRequest().id, sse)
+      assertEquals((first.get().body(), second.get().body()), (sse.map(_ + "\n\n").mkString, sse.map(_ + "\n\n").mkString))
+    }
+  }
 }

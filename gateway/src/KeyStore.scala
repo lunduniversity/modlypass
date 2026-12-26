@@ -52,8 +52,25 @@ object KeyStore {
       Right(())
     catch case e: java.io.IOException => Left(s"cannot write $file: ${e.getMessage}")
 
+  /** Change the store with nobody else changing it: the key commands run as separate programs, and
+    * without this a key made during revoke-all could bring the revoked ones back. The lock is on a
+    * file of its own, since the store itself is replaced at each change. Readers need no lock.
+    */
+  private def exclusively[A](file: Path)(change: => Either[String, A]): Either[String, A] = synchronized {
+    try
+      Files.createDirectories(file.getParent)
+      val lockFile = file.resolveSibling(s"${file.getFileName}.lock")
+      scala.util.Using.resource(java.nio.channels.FileChannel.open(lockFile,
+        java.util.Set.of(java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE),
+        PosixFilePermissions.asFileAttribute(ownerOnly))) { channel =>
+        channel.lock() // until the channel is closed
+        change
+      }
+    catch case e: java.io.IOException => Left(s"cannot lock $file: ${e.getMessage}")
+  }
+
   /** Create a key and store its hash; the key itself is returned once and never stored. */
-  def create(file: Path, kind: Kind, name: String): Either[String, String] =
+  def create(file: Path, kind: Kind, name: String): Either[String, String] = exclusively(file) {
     for
       n <- Keys.checkName(name)
       entries <- load(file)
@@ -62,18 +79,20 @@ object KeyStore {
       updated <- Keys.add(entries, Entry(kind, n, sha256Hex(key), created))
       _ <- save(file, updated)
     yield key
+  }
 
-  def revoke(file: Path, kind: Kind, name: String): Either[String, Unit] =
+  def revoke(file: Path, kind: Kind, name: String): Either[String, Unit] = exclusively(file) {
     for
       entries <- load(file)
       updated <- Keys.revoke(entries, kind, name)
       _ <- save(file, updated)
     yield ()
+  }
 
   /** Revoke every key of this kind; keys of other kinds stay. The store as it was is first copied to
     * a file beside it, so that a mistake can be undone. Returns how many, and the copy.
     */
-  def revokeAll(file: Path, kind: Kind): Either[String, (revoked: Int, copy: Path)] =
+  def revokeAll(file: Path, kind: Kind): Either[String, (revoked: Int, copy: Path)] = exclusively(file) {
     for
       entries <- load(file)
       (gone, kept) = entries.partition(_.kind == kind)
@@ -83,6 +102,7 @@ object KeyStore {
       _ <- save(copy, entries)
       _ <- save(file, kept)
     yield (revoked = gone.size, copy = copy)
+  }
 
   /** The entry a presented key belongs to, if it is a valid key of this kind. Reads the file
     * each time, so a revoked key stops working at the next attempt.
@@ -147,6 +167,6 @@ object KeyStore {
           s"${es.count(_.kind == kind)} ${kind.label} key(s) in $file would be revoked; nothing is changed. To do it, add --yes"))
       case Admin.RevokeAll(kind, true) =>
         revokeAll(file, kind).map(r => List(
-          s"revoked ${r.revoked} ${kind.label} key(s); requests already running finish",
+          s"revoked ${r.revoked} ${kind.label} key(s); requests already running or queued finish",
           s"the store as it was: ${r.copy} (move it back to undo)"))
 }

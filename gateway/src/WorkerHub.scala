@@ -84,12 +84,11 @@ final class WorkerHub(limits: WorkerHub.Limits = WorkerHub.Limits(), log: String
     // Local mutation: a wait loop on a condition, the standard shape for this.
     var result: Option[Either[Refusal, Slot]] = None
     while result.isEmpty do
-      result = turnFor(me) match
+      result = if clientGone() then Some(Left(Refusal.ClientGone)) else turnFor(me) match
         case Some(id) => Some(Right(take(id, me.key)))
         case None =>
           val left = deadline - System.nanoTime()
-          if clientGone() then Some(Left(Refusal.ClientGone))
-          else if left <= 0 then Some(Left(Refusal.TimedOut))
+          if left <= 0 then Some(Left(Refusal.TimedOut))
           else
             changed.await(math.min(left, 1.second.toNanos), java.util.concurrent.TimeUnit.NANOSECONDS)
             None
@@ -163,7 +162,7 @@ final class WorkerHub(limits: WorkerHub.Limits = WorkerHub.Limits(), log: String
           if ws.send(Protocol.encode(ToWorker.Welcome(w.id, v))) then
             me = Some(w)
             locked {
-              workers(w.id) = w
+              if !w.gone then workers(w.id) = w // it may have closed again already
               changed.signalAll()
             }
             log(s"worker ${w.id} connected: key=${Gateway.safeToken(keyName)} from=${Gateway.safeToken(from)} model=${Gateway.safeToken(h.model)} slots=${h.slots} node=${Gateway.safeToken(h.node)} gpu=${Gateway.safeToken(h.gpu.trim.replace(' ', '_'))} protocol=$v")
@@ -204,7 +203,11 @@ final class WorkerHub(limits: WorkerHub.Limits = WorkerHub.Limits(), log: String
       was
     }
     if first then
-      w.inFlight.snapshot.foreach((id, entry) => { w.inFlight.remove(id); entry.events.tryPut(Event.Lost) })
+      w.inFlight.snapshot.foreach((id, entry) => {
+        w.inFlight.remove(id)
+        // A full buffer must not hide the loss: its handler would wait for events that never come.
+        if !entry.events.tryPut(Event.Lost) then { entry.events.drain(); entry.events.tryPut(Event.Lost) }
+      })
       log(s"worker ${w.id} lost: $why")
 
   /** Ping regularly; a worker that does not answer in time counts as lost (PROTOCOL.md rule 5). */
