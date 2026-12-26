@@ -775,7 +775,7 @@ Open questions we investigate with measurements before anything is decided. We a
   * Spec: An admin command creates, lists and revokes keys, one per user.
 
 * Feature: perKeyConcurrency has
-  * Spec: At most a configurable number of requests in flight per key (MAX_PER_KEY, default 2), also when the model has free slots. Further requests wait, at most 8 per key; beyond that a request is refused at once with 429, so that one key cannot fill the queue.
+  * Spec: At most a configurable number of requests in flight per key (MAX_PER_KEY, default 2), also when the model has free slots. Further requests wait, at most MAX_WAITING_PER_KEY (default 8) per key; beyond that a request is refused at once with 429, so that one key cannot fill the queue.
   * Comment: Built 2026-12-26. The default was 1 in the plan; 2 because OpenCode sends two requests at once when a session starts (the first answer and the session title), seen in the load test's dry run.
   * Comment: Requests without a key (loopback only) have no cap and count as one key in the fair queue, so load tests over an SSH tunnel work as before (see Feature: keyOnLoopback).
 
@@ -795,7 +795,8 @@ Open questions we investigate with measurements before anything is decided. We a
   * Comment: The default speeds are guesses until measured on a real GPU. Not imitated yet: a shared KV cache that fills up, and reuse of an earlier prompt (prefix cache).
 
 * Feature: perKeyUsage has
-  * Spec: The metadata log records the key's owner, and usage can be summed per user.
+  * Spec: The metadata log records the key's owner and how long each request waited in the queue, and usage can be summed per user.
+  * Comment: Built 2026-12-26: the command usage [--since DATE] prints one line per key name: answered, refused and failed requests, prompt and reply tokens, seconds a worker slot was held (without the wait), and median and longest wait. It reads only the metadata log. With a model server that works on many requests at once, slot seconds are not GPU-seconds (Issue: fairMeasure).
 
 * Feature: workerStatus has
   * Spec: Each worker sends a status message over its gateway connection about every 30 seconds: GPU use and memory, the loaded model and context length, the Slurm job's id and end time, the project user's own jobs in the queue (running and waiting, with expected start), requests served and uptime. The gateway keeps the latest status per worker. Never prompt or reply content, never other users' jobs.

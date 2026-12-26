@@ -334,7 +334,7 @@ January 2027 and students get their keys at the first lecture).
       through the department's nginx, Slurm job script; Java 25 and Scala safe mode for pure
       code. Steps and decisions in `PRD.md`.
 - [ ] **Iteration 3, several users:** API keys (done), admin command (done), a cap per key
-      (done), fair queue (done), usage per key; worker status and an admin page (done); two
+      (done), fair queue (done), usage per key (done); worker status and an admin page (done); two
       OpenCode clients at once.
 - [ ] **Course pilot:** GPU-second budgets, `GET /me`, student messages, offline message, several
       workers with sticky routing, getting-started page.

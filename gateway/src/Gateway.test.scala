@@ -90,10 +90,11 @@ class GatewayTest extends munit.FunSuite {
     val e = Entry(java.time.Instant.parse("2026-11-28T16:00:00Z"), "POST", "/modlypass/v1/chat/completions",
       200, 641, 1801, 19564, "127.0.0.1", Some("qwen3-coder:30b"), Some(true), Some((promptTokens = 8500, completionTokens = 120)))
     assertEquals(logLine(e),
-      "2026-11-28T16:00:00Z POST /modlypass/v1/chat/completions status=200 ttfb=641ms total=1801ms bytes=19564 " +
+      "2026-11-28T16:00:00Z POST /modlypass/v1/chat/completions status=200 ttfb=641ms total=1801ms wait=- bytes=19564 " +
         "model=qwen3-coder:30b stream=true prompt_tokens=8500 completion_tokens=120 from=127.0.0.1 user=-")
     val bare = logLine(e.copy(model = None, stream = None, usage = None))
     assert(bare.contains("model=- stream=- prompt_tokens=- completion_tokens=-"), bare)
+    assert(logLine(e.copy(waitMs = Some(250))).contains(" total=1801ms wait=250ms "))
     assert(logLine(e.copy(user = Some("student01"))).endsWith("user=student01"))
   }
 
@@ -139,6 +140,7 @@ class GatewayTest extends munit.FunSuite {
   test("MAX_PER_KEY and MAX_SLOTS: defaults, own values, and mistakes") {
     assertEquals(resolve(defaults).map(s => (s.maxPerKey, s.maxSlots)), Right((2, Routing.MaxSlots)))
     assertEquals(resolve(defaults, Map("MAX_PER_KEY" -> "3", "MAX_SLOTS" -> " 4 ")).map(s => (s.maxPerKey, s.maxSlots)), Right((3, 4)))
+    assertEquals(resolve(defaults, Map("MAX_WAITING_PER_KEY" -> "3")).map(_.maxWaitingPerKey), Right(3))
     for bad <- List("0", "65", "x", "") do
       assert(resolve(defaults, Map("MAX_PER_KEY" -> bad)).left.exists(_.contains("MAX_PER_KEY")), bad)
   }

@@ -11,9 +11,11 @@ object Share {
   case class Client(name: String, key: String, atOnce: Int)
 
   /** One client asks again and again until the time is up; only whole replies and refusals count. */
-  private def ask(http: HttpClient, gateway: String, model: String, c: Client, until: Long, promptTokens: Int): List[Record] =
+  private def ask(http: HttpClient, gateway: String, model: String, c: Client, until: Long, promptTokens: Int, maxTokens: Int): List[Record] =
     val body = ujson.Obj("model" -> model, "stream" -> true, "stream_options" -> ujson.Obj("include_usage" -> true),
-      "messages" -> ujson.Arr(ujson.Obj("role" -> "user", "content" -> Main.filler(promptTokens, System.nanoTime())))).render()
+      "max_tokens" -> maxTokens, "chat_template_kwargs" -> ujson.Obj("enable_thinking" -> false),
+      "messages" -> ujson.Arr(ujson.Obj("role" -> "user", "content" ->
+        ("Explain in detail, method by method, what this code does.\n" + Main.filler(promptTokens, System.nanoTime()))))).render()
     val request = HttpRequest.newBuilder(URI.create(s"$gateway/v1/chat/completions")).timeout(java.time.Duration.ofMinutes(10))
       .header("Content-Type", "application/json").header("Authorization", s"Bearer ${c.key}")
       .POST(HttpRequest.BodyPublishers.ofString(body)).build()
@@ -40,13 +42,13 @@ object Share {
       if status != 200 then Thread.sleep(1000) // as a coding agent waits before it tries again
     records.result()
 
-  def run(gateway: String, model: String, clients: List[Client], seconds: Double, promptTokens: Int): List[Record] =
+  def run(gateway: String, model: String, clients: List[Client], seconds: Double, promptTokens: Int, maxTokens: Int): List[Record] =
     val http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).connectTimeout(java.time.Duration.ofSeconds(10)).build()
     val until = System.nanoTime() + (seconds * 1e9).toLong
     val pool = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()
     try
       val all = for c <- clients; _ <- 1 to c.atOnce yield
-        pool.submit[List[Record]](() => ask(http, gateway, model, c, until, promptTokens))
+        pool.submit[List[Record]](() => ask(http, gateway, model, c, until, promptTokens, maxTokens))
       all.flatMap(_.get())
     finally pool.shutdown()
 
@@ -70,7 +72,8 @@ object Share {
       |  --key-dir DIR       one file per API key (mode 600), named by client; the first by name is greedy
       |  --greedy N          the greedy client's requests at once (default 12); the others have one
       |  --seconds N         default 30
-      |  --prompt-tokens N   about how long each prompt is (default 500)""".stripMargin
+      |  --prompt-tokens N   about how long each prompt is (default 500)
+      |  --max-tokens N      the most tokens in a reply, so that a turn costs about the same (default 200)""".stripMargin
 
   def start(o: Map[String, String]): Either[String, Unit] =
     for
@@ -80,11 +83,12 @@ object Share {
       greedy <- o.getOrElse("greedy", "12").toIntOption.filter(_ > 0).toRight("--greedy must be a whole number above 0")
       seconds <- o.getOrElse("seconds", "30").toDoubleOption.filter(_ > 0).toRight("--seconds must be a number above 0")
       prompt <- o.getOrElse("prompt-tokens", "500").toIntOption.filter(_ > 0).toRight("--prompt-tokens must be a whole number above 0")
+      most <- o.getOrElse("max-tokens", "200").toIntOption.filter(_ > 0).toRight("--max-tokens must be a whole number above 0")
       files = os.list(dir).filter(os.isFile(_)).sortBy(_.last).toList
       _ <- Either.cond(files.size >= 2, (), s"$dir needs at least two key files")
       keys <- files.foldLeft[Either[String, List[(String, String)]]](Right(Nil))((acc, p) =>
         acc.flatMap(ks => Main.readKey(p).map(k => ks :+ (p.last -> k))))
     yield
       val clients = keys.zipWithIndex.map { case ((name, key), i) => Client(name, key, if i == 0 then greedy else 1) }
-      println(report(clients, run(gateway, model, clients, seconds, prompt)))
+      println(report(clients, run(gateway, model, clients, seconds, prompt, most)))
 }

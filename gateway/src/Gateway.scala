@@ -4,6 +4,7 @@
 // virtual threads; ujson for reading the model name and token counts.
 //
 //   scala run gateway -- [--bind 127.0.0.1|0.0.0.0] [--port N] [--backend URL] [--log FILE] [--config FILE]
+//   scala run gateway -- usage [--since YYYY-MM-DD] [--log FILE] [--config FILE]    what each key has used
 //   scala run gateway -- worker-key new NAME | worker-key list | worker-key revoke NAME [--keys FILE]
 //
 // Settings: command line > config file (~/.config/modlypass/settings.conf, KEY=value) > defaults.
@@ -41,7 +42,8 @@ object Gateway {
     trustedProxy: Option[String] = None,    // the reverse proxy whose X-Forwarded-For is believed
     plainWorkers: Boolean = false,          // allow workers over plain HTTP (only until HTTPS works)
     maxPerKey: Int = WorkerHub.Limits().maxPerKey, // requests in flight per API key
-    maxSlots: Int = Routing.MaxSlots        // requests in flight per worker, if it offers more
+    maxSlots: Int = Routing.MaxSlots,       // requests in flight per worker, if it offers more
+    maxWaitingPerKey: Int = WorkerHub.Limits().maxWaitingPerKey // requests in the queue per API key
   )
 
   /** Loopback only (the default), or all interfaces so a reverse proxy on another host can connect. */
@@ -72,7 +74,8 @@ object Gateway {
     "TRUSTED_PROXY" -> "",
     "PLAIN_WORKERS" -> "false",
     "MAX_PER_KEY" -> WorkerHub.Limits().maxPerKey.toString,
-    "MAX_SLOTS" -> Routing.MaxSlots.toString
+    "MAX_SLOTS" -> Routing.MaxSlots.toString,
+    "MAX_WAITING_PER_KEY" -> WorkerHub.Limits().maxWaitingPerKey.toString
   )
 
   val usage: String =
@@ -81,9 +84,11 @@ object Gateway {
       |  workers: KEYS (key store), WORKER_NETS (e.g. 192.0.2.0/24; empty = loopback only),
       |           TRUSTED_PROXY (reverse proxy address), PLAIN_WORKERS (true only until HTTPS works)
       |  sharing: MAX_PER_KEY (requests at once per API key, default 2; more wait for their turn),
+      |           MAX_WAITING_PER_KEY (then refused with 429, default 8),
       |           MAX_SLOTS (at most this many at once per worker, also if it offers more)
       |  --bind 0.0.0.0 lets a reverse proxy on another host connect; the API then needs an API key
       |  through the proxy over HTTPS (TRUSTED_PROXY), and stays open without a key on loopback only
+      |  usage [--since YYYY-MM-DD] sums the log per API key
       |  keys: worker-key / api-key new NAME | list | revoke NAME
       |  default log: ~/.local/state/modlypass/gateway.log""".stripMargin
 
@@ -128,7 +133,8 @@ object Gateway {
         case other => Left(s"PLAIN_WORKERS must be true or false, got '$other'")
       perKey <- number(merged, "MAX_PER_KEY")
       slots <- number(merged, "MAX_SLOTS")
-    yield Settings(bind, port, backend, log, keys, nets, proxy, plain, perKey, slots)
+      waiting <- number(merged, "MAX_WAITING_PER_KEY")
+    yield Settings(bind, port, backend, log, keys, nets, proxy, plain, perKey, slots, waiting)
 
   /** A setting from 1 to the most slots a worker may have. */
   private def number(settings: Map[String, String], name: String): Either[String, Int] =
@@ -179,7 +185,8 @@ object Gateway {
     model: Option[String] = None,
     stream: Option[Boolean] = None,
     usage: Option[(promptTokens: Int, completionTokens: Int)] = None,
-    user: Option[String] = None // the API key's name, never the key
+    user: Option[String] = None, // the API key's name, never the key
+    waitMs: Option[Long] = None // in the queue, part of totalMs; None if the request never reached a worker
   )
 
   /** Client-supplied text may reach the log only as a short run of harmless characters,
@@ -197,6 +204,7 @@ object Gateway {
       s"status=${e.status}",
       s"ttfb=${e.firstByteMs}ms",
       s"total=${e.totalMs}ms",
+      s"wait=${e.waitMs.map(ms => s"${ms}ms").getOrElse("-")}",
       s"bytes=${e.bytes}",
       s"model=${e.model.map(safeToken).getOrElse("-")}",
       s"stream=${e.stream.map(_.toString).getOrElse("-")}",
@@ -273,7 +281,28 @@ object Gateway {
           case Left(msg) =>
             System.err.println(s"[gateway] $msg")
             sys.exit(1)
+      case None if args.headOption.contains("usage") =>
+        usageTable(args.drop(1)) match
+          case Right(lines) => lines.foreach(println)
+          case Left(msg) =>
+            System.err.println(s"[gateway] $msg")
+            sys.exit(1)
       case None => runServer(args)
+
+  /** What each user has used, from the log the settings point at. */
+  private def usageTable(args: Seq[String]): Either[String, List[String]] =
+    val (since, rest) = args match
+      case Seq("--since", day, more*) => (Some(day), more)
+      case _ => (None, args)
+    for
+      day <- since.fold[Either[String, Option[String]]](Right(None))(d => Usage.checkDay(d).map(Some(_)))
+      parsed <- parseArgs(rest)
+      file <- readConfig(parsed.configFile)
+      s <- resolve(defaults, file, parsed.overrides)
+      requests <-
+        try Right(scala.util.Using.resource(scala.io.Source.fromFile(s.logFile.toFile, "UTF-8"))(_.getLines().flatMap(Usage.parse).toList))
+        catch case e: java.io.IOException => Left(s"cannot read ${s.logFile}: ${e.getMessage}")
+    yield Usage.table(Usage.sums(requests, day))
 
   private def runServer(args: Seq[String]): Unit =
     val settings = for
@@ -286,7 +315,8 @@ object Gateway {
         System.err.println(s"[gateway] $msg")
         sys.exit(1)
       case Right(s) =>
-        val running = serve(s, WorkerHub.Limits(maxPerKey = s.maxPerKey, maxSlotsPerWorker = s.maxSlots))
+        val running = serve(s, WorkerHub.Limits(maxPerKey = s.maxPerKey, maxSlotsPerWorker = s.maxSlots,
+          maxWaitingPerKey = s.maxWaitingPerKey))
         // Ctrl-C: tell the workers the gateway is going away (1001) instead of just vanishing.
         Runtime.getRuntime.addShutdownHook(Thread(() => running.stop()))
         running.join()
@@ -312,6 +342,7 @@ object Gateway {
     stream: Option[Boolean] = None,
     usage: Option[(promptTokens: Int, completionTokens: Int)] = None,
     user: Option[String] = None,
+    waitMs: Option[Long] = None,
     quiet: Boolean = false // not logged: the admin page reloading itself
   )
 
@@ -407,7 +438,8 @@ object Gateway {
       model = result.model,
       stream = result.stream,
       usage = result.usage,
-      user = result.user
+      user = result.user,
+      waitMs = result.waitMs
     ))
     println(s"[gateway] $line")
     appendLog(s.logFile, line)
@@ -488,7 +520,9 @@ object Gateway {
         val requestBody = ex.readBody()
         val facts = requestFacts(requestBody)
         def withFacts(o: Outcome) = o.copy(model = facts.model, stream = facts.stream)
-        hub.acquire(user, () => ex.clientGone) match
+        val got = hub.acquire(user, () => ex.clientGone)
+        val waitMs = (System.nanoTime() - t0) / 1000000
+        got match
           case Left(WorkerHub.Refusal.NoWorker) => forward(ex, target, requestBody, facts)
           case Left(WorkerHub.Refusal.Busy) =>
             withFacts(respond(ex, 503, """{"error":"all model slots are busy and the queue is full; try again in a minute"}"""))
@@ -499,7 +533,7 @@ object Gateway {
           case Left(WorkerHub.Refusal.ClientGone) =>
             withFacts(Outcome(status = 499, bytes = 0L, firstByteMs = -1L)) // 499: client closed, as nginx logs it
           case Right(slot) =>
-            try withFacts(viaWorker(ex, hub, slot, workerPath, requestBody, limits, t0))
+            try withFacts(viaWorker(ex, hub, slot, workerPath, requestBody, limits, t0)).copy(waitMs = Some(waitMs))
             finally hub.release(slot)
       case _ => respond(ex, 404, """{"error":"not found"}""")
 
