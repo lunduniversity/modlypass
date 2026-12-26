@@ -13,4 +13,11 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 cmd="$(scala run "$here" --command -- "$@")"
 mapfile -t argv <<< "$cmd"
+# The launcher prints its own warnings on stdout too ("JAVA_HOME environment variable is not set" where
+# no module sets it), before the command: skip to the line that is the path to java.
+while (( ${#argv[@]} > 0 )) && [[ "${argv[0]}" != */java ]]; do
+  echo "[exec-worker] skipped: ${argv[0]}" >&2
+  argv=("${argv[@]:1}")
+done
+(( ${#argv[@]} > 0 )) || { echo "[exec-worker] no java command from scala run --command" >&2; exit 1; }
 exec "${argv[@]}"
