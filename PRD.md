@@ -219,6 +219,21 @@ listed under it, which are specified further down. Dates are targets, not promis
 * Variant: java25 helps Goal: studentsUseCodingModels
 * Variant: scalaNightly hurts Goal: lowOperatingEffort
 
+* Design: testWithoutGpu has
+  * Gist: Queues and fair sharing are tested against a fake model server that runs as its own program, behind the real gateway and the real worker.
+  * Why: GPU time is scarce and arrives at unpredictable hours, and a fair queue shows its effect only under load. The fake gives the same load at any time, on any machine.
+  * Variant: fakeModelProgram has
+    * Spec: A separate model server without a model; the worker attaches to it (--attach) as to any model server that already runs. (chosen)
+    * Comment: The gateway and the worker run exactly the code used in production, and the whole chain is tested.
+  * Variant: testModeInGateway has
+    * Spec: A setting in the gateway that makes it answer by itself with invented replies.
+    * Comment: Less to start, but production code would carry a mode that must never be on for students, and the worker, the protocol and the slots would not be tested.
+  * Comment: Decided 2026-12-26. Results from the fake show that a rule works, not how fast a real GPU is.
+
+* Variant: fakeModelProgram helps Goal: fairSharing
+* Variant: fakeModelProgram helps Goal: honestAvailability
+* Variant: testModeInGateway hurts Goal: honestAvailability
+
 ## Investigations and ideas
 
 Open questions we investigate with measurements before anything is decided. We assume Ollama, because it is not known if or when vLLM will be available.
@@ -253,6 +268,18 @@ Open questions we investigate with measurements before anything is decided. We a
     * Spec: vLLM's gain is many requests at once (continuous batching, Idea: vllmPool). Check how many requests the gateway sends to one worker at a time and tune perKeyConcurrency and fairQueue to it; measure parallel requests and tokens per second against Ollama on the same A40.
   * Comment: Order: first vllm serve by hand in an interactive job, tested with curl and a coding agent (edits especially); then the engine option in the worker with tests; then the measurements. The --api-key also closes the gap of other jobs on a shared node reaching the model server.
   * Comment: 2026-12-19: the HPC centre provides vLLM 0.35.0 as an Apptainer image with a module. Its wrapper listens on the node's network address without a key and takes no extra options, so worker/vllm-trial.sh runs the image directly (127.0.0.1, random key in the environment) and does the first step as a batch job with a scripted smoke test. Qwen4 needs vLLM 0.36.0 or newer according to the vLLM recipe, and its documented targets do not include Ampere GPUs; the trial starts with a Qwen3 coder model.
+
+* Issue: fairMeasure has
+  * Spec: Investigate what a student's use should be measured in when the model server works on many requests at once: turns, tokens, or GPU-seconds (Feature: gpuSecondBudgets).
+  * Why: GPU-seconds were chosen for a model server that handles one request at a time, where holding the slot is the cost. With continuous batching (vLLM) a request takes longer when others run, so its time also measures the other students' load.
+  * Idea: weightedTokens has
+    * Spec: Count tokens with weights: new prompt tokens, prompt tokens the server reuses from its prefix cache (cheap), and reply tokens (expensive).
+    * Comment: Plain token counts are misleading with coding agents, which resend the whole conversation on every turn; the weight for reused tokens is meant to fix that. It needs the model server to report reused tokens; to check with vLLM.
+  * Comment: Order: first turns between keys (Feature: fairQueue), then the measure, once the concurrency test on a real GPU has given numbers for the weights. The fake model server can then compare the measures without GPU time.
+
+* Issue: fairMeasure relatesTo Feature: gpuSecondBudgets
+* Issue: fairMeasure relatesTo Feature: fairQueue
+* Idea: weightedTokens helps Goal: fairSharing
 
 * Issue: cpuExpertOffload has
   * Spec: Investigate running the mixture-of-experts layers of the model on the GPU node's CPU and system memory while attention and the shared layers stay on the GPU, to free GPU memory for KV cache and so serve more concurrent sessions.
@@ -464,6 +491,7 @@ Open questions we investigate with measurements before anything is decided. We a
   * Feature: workerStatus
   * Feature: adminPage
   * Feature: keyOnLoopback
+  * Feature: fakeModelServer
   * Test: twoClientsConcurrently
   * Test: parallelSlots
   * Test: modelComparison
@@ -750,6 +778,12 @@ Open questions we investigate with measurements before anything is decided. We a
 * Feature: fairQueue has
   * Spec: Waiting requests are served in turn between keys, not first come first served.
 
+* Feature: fakeModelServer has
+  * Spec: A program that answers like an OpenAI-compatible model server but has no model and needs no GPU: it lists one model, streams invented replies, and refuses a request longer than its context limit with the same kind of error as vLLM. Settings: tokens per second for one reply and for all replies together, prompt tokens read per second, requests worked on at once, reply length, context limit. It listens on loopback only.
+  * Why: Lets the queue rules be tested with many clients before there is time on a GPU, and gives the same load every time.
+  * Comment: Built 2026-12-26 as loadtest fake-model (Design: testWithoutGpu). The timing is a pure function with time as an argument (GpuSim), so its tests, and later tests of the queue rules, need no waiting. Tried locally with the real gateway and a worker with 4 slots: of 8 requests at once, 4 waited for the first 4 to finish.
+  * Comment: The default speeds are guesses until measured on a real GPU. Not imitated yet: a shared KV cache that fills up, and reuse of an earlier prompt (prefix cache).
+
 * Feature: perKeyUsage has
   * Spec: The metadata log records the key's owner, and usage can be summed per user.
 
@@ -788,6 +822,7 @@ Open questions we investigate with measurements before anything is decided. We a
 
 * Feature: apiKeys helps Goal: policyCompliance
 * Feature: fairQueue helps Goal: fairSharing
+* Feature: fakeModelServer helps Goal: fairSharing
 * Feature: perKeyUsage helps Goal: fairSharing
 
 * Test: twoClientsConcurrently has

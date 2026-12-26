@@ -14,6 +14,23 @@ java -jar loadtest.jar run --gateway https://<host>/modlypass --key-file ~/.conf
   --model Qwen4-35B-A3B-FP8 --out run1 --levels 1,2,4,8 --minutes 10 --long-level 8
 ```
 
+## The fake model server
+
+`fake-model` is a model server without a model or a GPU, for testing queues and fair sharing. A worker
+attaches to it as to any model server that already runs:
+
+```
+java -jar loadtest.jar fake-model --port 8100 --per-request 50 --total 400 --running 16
+scala run worker -- --attach http://127.0.0.1:8100 --gateway ws://127.0.0.1:8099/modlypass/worker --model fake --slots 4
+```
+
+Each reply gets at most `--per-request` tokens/s, and all replies together share `--total`. Prompts are
+read one after another at `--prefill` tokens/s, so a long one delays the others. A request longer than
+`--context` gets vLLM's kind of 400 error. The default speeds are guesses: results show whether a rule
+works, not how fast a real GPU is.
+
+## Running a load test
+
 Run it in tmux: a run takes levels x minutes. Results: `requests.tsv` (one line per request) and
 `report.md` in `--out`, and per session OpenCode's own output and the code it wrote.
 

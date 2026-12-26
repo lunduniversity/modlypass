@@ -38,4 +38,86 @@ class LoadtestTest extends munit.FunSuite {
       assertEquals(sent("stream_options")("include_usage").bool, true)
     finally { p.stop(); fake.stop() }
   }
+
+  // ---------- the simulated GPU: no waiting, time is an argument ----------
+
+  private val quick = GpuSim.Config(perRequest = 50, total = 100, prefill = 1000, baseSeconds = 0, context = 1000, running = 4, output = 50)
+
+  /** When each job finishes, in seconds, if the jobs (prompt, output) all arrive at time 0 in order. */
+  private def finishTimes(c: GpuSim.Config, jobs: (Int, Int)*): Map[Long, Double] =
+    val start = jobs.zipWithIndex.foldLeft(GpuSim.State()) { case (s, ((p, o), i)) => s.add(i + 1L, p, o, c) }
+    val dt = 0.01
+    Iterator.iterate((start, Map.empty[Long, Double], 0)) { case (s, done, n) =>
+      val r = GpuSim.step(s, c, dt)
+      (r.state, done ++ r.worked.filter(_.done).map(_.id -> (n + 1) * dt), n + 1)
+    }.take(10000).find((s, _, _) => s == GpuSim.State()).get._2
+
+  test("GpuSim: one reply is written at the rate per request, after its prompt is read") {
+    assertEqualsDouble(finishTimes(quick, (0, 50))(1), 1.0, 0.03)
+    assertEqualsDouble(finishTimes(quick, (500, 50))(1), 1.5, 0.03)
+  }
+  test("GpuSim: replies share the total rate") {
+    assertEqualsDouble(finishTimes(quick, (0, 50), (0, 50))(2), 1.0, 0.03) // 2 x 50 = the total: no slower
+    assertEqualsDouble(finishTimes(quick, List.fill(4)((0, 50))*)(4), 2.0, 0.03) // 4 share 100
+  }
+  test("GpuSim: a long prompt delays the prompts after it") {
+    val t = finishTimes(quick, (900, 50), (100, 50))
+    assertEqualsDouble(t(1), 1.9, 0.03)
+    assertEqualsDouble(t(2), 2.0, 0.03)
+  }
+  test("GpuSim: requests beyond the running limit wait for a place, in order") {
+    val t = finishTimes(quick.copy(running = 1), (0, 50), (0, 50), (0, 50))
+    assertEqualsDouble(t(1), 1.0, 0.03)
+    assertEqualsDouble(t(2), 2.0, 0.05)
+    assertEqualsDouble(t(3), 3.0, 0.07)
+  }
+  test("GpuSim: the context limit counts the prompt and the reply asked for") {
+    assertEquals(GpuSim.checkContext(900, Some(100), quick), Right(()))
+    assert(GpuSim.checkContext(900, Some(101), quick).left.exists(_.contains("maximum context length is 1000")))
+    assert(GpuSim.checkContext(1000, None, quick).isLeft)
+  }
+
+  // ---------- the fake server ----------
+
+  private def send(url: String, body: Option[String] = None) =
+    val b = java.net.http.HttpRequest.newBuilder(java.net.URI.create(url))
+    body.foreach(x => b.POST(java.net.http.HttpRequest.BodyPublishers.ofString(x)))
+    java.net.http.HttpClient.newHttpClient().send(b.build(), java.net.http.HttpResponse.BodyHandlers.ofString())
+
+  test("the fake server: models, health, a whole reply, and 400 for too long a request") {
+    val m = FakeModel(quick.copy(context = 200, perRequest = 500, total = 500), name = "m:1")
+    try
+      assertEquals(send(s"${m.url}/health").statusCode(), 200)
+      assertEquals(ujson.read(send(s"${m.url}/v1/models").body())("data")(0)("id").str, "m:1")
+      def ask(content: String, most: Int) = send(s"${m.url}/v1/chat/completions",
+        Some(ujson.Obj("max_tokens" -> most, "messages" -> ujson.Arr(ujson.Obj("role" -> "user", "content" -> content))).render()))
+      val short = ask("hi", 7)
+      assertEquals(short.statusCode(), 200)
+      assertEquals(ujson.read(short.body())("usage")("completion_tokens").num.toInt, 7)
+      val long = ask("x" * 1000, 7)
+      assertEquals(long.statusCode(), 400)
+      assertEquals(ujson.read(long.body())("error")("type").str, "BadRequestError")
+      assertEquals(m.load, (running = 0, waiting = 0))
+    finally m.stop()
+  }
+  test("the fake server: a client that hangs up frees its place") {
+    val m = FakeModel(quick.copy(running = 1, output = 100000, context = 200000))
+    try
+      val req = java.net.http.HttpRequest.newBuilder(java.net.URI.create(s"${m.url}/v1/chat/completions"))
+        .POST(java.net.http.HttpRequest.BodyPublishers.ofString("""{"stream":true,"messages":[{"role":"user","content":"hi"}]}""")).build()
+      val in = java.net.http.HttpClient.newHttpClient().send(req, java.net.http.HttpResponse.BodyHandlers.ofInputStream()).body()
+      in.read()
+      assertEquals(m.load.running, 1)
+      in.close()
+      val deadline = System.nanoTime() + 5_000_000_000L
+      while m.load.running > 0 && System.nanoTime() < deadline do Thread.sleep(20)
+      assertEquals(m.load.running, 0)
+    finally m.stop()
+  }
+  test("fake-model settings: defaults, own values, and mistakes") {
+    assertEquals(FakeModel.settings(Map.empty).map(_.config), Right(GpuSim.Config()))
+    assertEquals(FakeModel.settings(Map("running" -> "2", "base-ms" -> "50")).map(s => (s.config.running, s.config.baseSeconds)), Right((2, 0.05)))
+    for bad <- List("running" -> "0", "total" -> "x", "output" -> "1.5", "port" -> "70000", "contxt" -> "9") do
+      assert(FakeModel.settings(Map(bad)).isLeft, bad)
+  }
 }

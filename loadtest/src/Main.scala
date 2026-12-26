@@ -14,7 +14,8 @@ object Main {
       |  --long-tokens N     about how long (default 50000)
       |  --context N         the most tokens per request, as the server has it (default 65536)
       |  --thinking on|off   default off
-      |  --opencode FILE     the OpenCode binary (default ~/.opencode/bin/opencode)""".stripMargin
+      |  --opencode FILE     the OpenCode binary (default ~/.opencode/bin/opencode)
+      |""".stripMargin + FakeModel.usage
 
   /** Pure: `--name value` pairs. */
   def options(args: Seq[String]): Either[String, Map[String, String]] = args match
@@ -93,10 +94,18 @@ object Main {
     try java.net.http.HttpClient.newHttpClient().send(req, java.net.http.HttpResponse.BodyHandlers.discarding())
     catch case e: java.io.IOException => say(s"the long prompt failed: $e")
 
+  def fakeModel(s: FakeModel.Start): Either[String, Unit] =
+    try
+      val m = FakeModel(s.config, s.port, s.name)
+      say(s"fake model '${s.name}' at ${m.url}: ${s.config}")
+      Right(m.join())
+    catch case e: java.net.BindException => Left(s"port ${s.port} on 127.0.0.1: ${e.getMessage}")
+
   def apply(args: Seq[String]): Int =
     val result = args match
       case Seq("run", rest*) => options(rest).flatMap(run(_, fake = false))
       case Seq("dry-run", rest*) => options(rest).flatMap(run(_, fake = true))
+      case Seq("fake-model", rest*) => options(rest).flatMap(FakeModel.settings).flatMap(fakeModel)
       case Seq("report", rest*) => options(rest).map(o =>
         println(Stats.report(os.read.lines(os.Path(o.getOrElse("out", "."), os.pwd) / "requests.tsv").flatMap(Record.parse))))
       case _ => Left(usage)
