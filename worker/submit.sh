@@ -11,6 +11,10 @@
 #   TIME=8:00:00                   optional, default 8 hours
 #   OLLAMA_MODULE=ollama/<version> optional, default ollama/0.40.19
 #   RESERVATION=<name>             optional, a Slurm reservation
+#   CPUS=8                         optional, cores for the worker and the model server
+#   MEM=150G                       optional, memory for the job; without it Slurm's default for the partition
+#   EXCLUSIVE=yes                  optional: the whole node, shared with nobody. All of its memory too, unless MEM is
+#     set (Slurm's --exclusive alone gives only the memory that is asked for). CPUS is not changed: set it as well.
 #   ENGINE=vllm                    optional, default ollama; vLLM from an Apptainer image, with
 #     VLLM_MODEL=Qwen4-35B-A3B-FP8   the folder under VLLM_MODELS, also the name users see
 #     VLLM_MODELS, VLLM_CACHE, VLLM_IMAGES   as in worker/vllm-trial.sh
@@ -44,6 +48,9 @@ partition="${PARTITION:-$(setting PARTITION)}"; partition="${partition:-gpua40}"
 time="${TIME:-$(setting TIME)}"; time="${time:-8:00:00}"
 module="${OLLAMA_MODULE:-$(setting OLLAMA_MODULE)}"; module="${module:-ollama/0.40.19}"
 reservation="${RESERVATION:-$(setting RESERVATION)}"
+cpus="${CPUS:-$(setting CPUS)}"; cpus="${cpus:-8}"
+mem="${MEM:-$(setting MEM)}"
+exclusive="${EXCLUSIVE:-$(setting EXCLUSIVE)}"; exclusive="${exclusive:-no}"
 engine="${ENGINE:-$(setting ENGINE)}"; engine="${engine:-ollama}"
 gateway="${GATEWAY_URL:-$(setting GATEWAY_URL)}"
 repo="$(cd "$(dirname "$0")/.." && pwd)"
@@ -56,6 +63,12 @@ fi
 if [[ -z "$gateway" ]]; then
   echo "[submit] no GATEWAY_URL; a batch worker must connect out to the gateway. Put GATEWAY_URL=... in $conf" >&2
   exit 1
+fi
+if [[ ! "$cpus" =~ ^[1-9][0-9]*$ ]]; then
+  echo "[submit] CPUS must be a number, got $cpus" >&2; exit 1
+fi
+if [[ "$exclusive" != yes && "$exclusive" != no ]]; then
+  echo "[submit] EXCLUSIVE must be yes or no, got $exclusive" >&2; exit 1
 fi
 mkdir -p "$logdir"
 
@@ -78,14 +91,19 @@ elif [[ "$engine" != ollama ]]; then
 fi
 slurm_opts=()
 [[ -z "$reservation" ]] || slurm_opts+=("--reservation=$reservation")
+if [[ "$exclusive" == yes ]]; then
+  slurm_opts+=(--exclusive)
+  mem="${mem:-0}" # 0 is all of the node's memory
+fi
+[[ -z "$mem" ]] || slurm_opts+=("--mem=$mem")
 
 command -v projinfo >/dev/null && projinfo || true
 sinfo -p "gpua40,gpua100,gpua100i,$partition" || true
 
-echo "[submit] account=$account partition=$partition time=$time engine=$engine module=$module reservation=${reservation:-none} gateway=$gateway"
-# One task with 8 cores (--ntasks-per-node=8 would start 8 copies of the worker). The worker runs
+echo "[submit] account=$account partition=$partition time=$time engine=$engine module=$module reservation=${reservation:-none} cpus=$cpus mem=${mem:-default} exclusive=$exclusive gateway=$gateway"
+# One task with $cpus cores (--ntasks-per-node=8 would start 8 copies of the worker). The worker runs
 # as a job step (srun), so that --signal reaches it, not only the batch shell.
-jobid="$(sbatch --parsable -A "$account" -p "$partition" --gres=gpu:1 -N 1 -n 1 --cpus-per-task=8 -t "$time" \
+jobid="$(sbatch --parsable -A "$account" -p "$partition" --gres=gpu:1 -N 1 -n 1 --cpus-per-task="$cpus" -t "$time" \
   -J modlypass-worker --output="$logdir/worker-%j.log" --signal=TERM@120 "${slurm_opts[@]}" \
   "$repo/worker/job.sbatch" "$module" "$repo" --gateway "$gateway" "${engine_opts[@]}" "$@")"
 jobid="${jobid%%;*}"   # --parsable prints "id" or "id;cluster"
