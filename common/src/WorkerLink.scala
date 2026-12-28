@@ -31,7 +31,10 @@ object WorkerLink {
     // Version 2: what the worker reports about its node; the link fills in served and uptime.
     status: () => ToGateway.Status = () => new ToGateway.Status(), // `new` keeps the case's own type
     statusEvery: FiniteDuration = 30.seconds,
-    backendKey: Option[String] = None // the model server's own API key, sent on each request, never logged
+    backendKey: Option[String] = None, // the model server's own API key, sent on each request, never logged
+    // Version 3: opens when the model server is ready. The link connects before that, so that the
+    // gateway can show that a worker is on its way. Open from the start if nothing is to be awaited.
+    modelReady: CountDownLatch = CountDownLatch(0)
   )
 
   private val startedAt = System.nanoTime()
@@ -82,9 +85,13 @@ object WorkerLink {
     var restartGraceUntil = 0L // nanoTime until which the gateway is taken to be restarting
     while !stopped.get() do
       val t0 = System.nanoTime()
-      val (reason, gatewayRestarting) = session(cfg, log, current, holder)
+      val (reason, gatewayRestarting, tooEarly) = session(cfg, log, current, holder)
       holder.get().connectedAs = None
-      if !stopped.get() then
+      if tooEarly && !stopped.get() then
+        log(s"$reason; connecting again when the model is ready")
+        try cfg.modelReady.await() catch case _: InterruptedException => ()
+        attempt = 0
+      else if !stopped.get() then
         if System.nanoTime() - t0 > 60.seconds.toNanos then attempt = 0 // it worked for a while
         if gatewayRestarting then restartGraceUntil = System.nanoTime() + LinkRules.RestartGraceSeconds.seconds.toNanos
         attempt += 1
@@ -111,15 +118,17 @@ object WorkerLink {
 
   private def closeQuietly(c: AutoCloseable): Unit = try c.close() catch case NonFatal(_) => ()
 
-  /** One connection, from the upgrade until it ends. Returns why it ended, and whether the
-    * gateway said it is restarting (close code 1001). */
+  /** One connection, from the upgrade until it ends. Returns why it ended, whether the gateway
+    * said it is restarting (close code 1001), and whether it is too old to be told that the model
+    * is not ready yet. */
   private def session(cfg: Config, log: String => Unit, current: AtomicReference[WebSocket],
-      holder: AtomicReference[Running]): (reason: String, gatewayRestarting: Boolean) =
+      holder: AtomicReference[Running]): (reason: String, gatewayRestarting: Boolean, tooEarly: Boolean) =
     val outbox = Concurrent.Fifo[String]()
     val jobs = Concurrent.KeyValueStore[RequestId, Job]()
     val ended = CountDownLatch(1)
     val why = AtomicReference[String]("ended")
     val restarting = java.util.concurrent.atomic.AtomicBoolean(false)
+    val tooEarly = java.util.concurrent.atomic.AtomicBoolean(false)
     @volatile var welcomed = false
     @volatile var lastPing = System.nanoTime()
 
@@ -164,6 +173,11 @@ object WorkerLink {
         case Left(_) =>
           Option(current.get()).foreach(_.sendClose(1002, "bad message"))
           end("the gateway sent a message this worker does not understand")
+        case Right(ToWorker.Welcome(_, version)) if version < Protocol.ReadySince && cfg.modelReady.getCount > 0 =>
+          // This gateway would send requests at once, and the model cannot answer them yet.
+          tooEarly.set(true)
+          Option(current.get()).foreach(_.sendClose(1000, "the model is not ready yet"))
+          end(s"the gateway speaks only protocol $version")
         case Right(ToWorker.Welcome(workerId, version)) =>
           welcomed = true
           holder.get().connectedAs = Some(workerId)
@@ -177,6 +191,13 @@ object WorkerLink {
                     uptimeSeconds = (System.nanoTime() - startedAt) / 1000000000L))
                   ended.await(cfg.statusEvery.toMillis, TimeUnit.MILLISECONDS)
               catch case _: InterruptedException => ()
+            }
+          if version >= Protocol.ReadySince then
+            Concurrent.run {
+              // Local mutation: wait for the model, but not longer than the connection lasts.
+              var ready = false
+              while !ready && ended.getCount > 0 do ready = cfg.modelReady.await(200, TimeUnit.MILLISECONDS)
+              if ready && ended.getCount > 0 then send(ToGateway.Ready())
             }
         case Right(ToWorker.Request(id, method, path, body)) =>
           if welcomed then
@@ -215,7 +236,7 @@ object WorkerLink {
       try Right(builder.buildAsync(cfg.gateway, listener).get(cfg.connectTimeout.toSeconds + 5, TimeUnit.SECONDS))
       catch case NonFatal(e) => Left(describeConnectFailure(e))
     connected match
-      case Left(reason) => (reason = reason, gatewayRestarting = false)
+      case Left(reason) => (reason = reason, gatewayRestarting = false, tooEarly = false)
       case Right(ws) =>
         current.set(ws)
         send(cfg.hello) // hello first (rule 1)
@@ -236,7 +257,7 @@ object WorkerLink {
         jobs.snapshot.values.foreach(_.cancel())
         ws.abort()
         current.set(null)
-        (reason = why.get(), gatewayRestarting = restarting.get())
+        (reason = why.get(), gatewayRestarting = restarting.get(), tooEarly = tooEarly.get())
 
   /** A short, content-free reason, e.g. "refused by the gateway: HTTP 401". */
   def describeConnectFailure(e: Throwable): String =

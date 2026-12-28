@@ -146,6 +146,20 @@ class AdminTest extends munit.FunSuite {
     }
   }
 
+  test("the page tells a worker that is loading its model from one that is ready") {
+    val at = java.time.Instant.parse("2026-12-28T12:00:00Z")
+    def worker(id: String, readyAt: Option[java.time.Instant]) = WorkerHub.WorkerView(id,
+      new ToGateway.Hello(3, "m:1", "node01", "NVIDIA A40"), 3, "cosmos", "198.51.100.7", at, 0, None, None, readyAt)
+    def page(workers: WorkerHub.WorkerView*) = AdminPage.page(AdminPage.View(at.plusSeconds(60), java.time.ZoneOffset.UTC,
+      "bjorn", "0", at, 0, workers.toList, Nil))
+    val both = page(worker("w1", Some(at)), worker("w2", None))
+    assert(both.contains("1 worker(s) ready") && both.contains("1 worker(s) loading the model"), both)
+    assert(both.contains("""<b>w1</b> · <span class="ok">ready"""), both)
+    assert(both.contains("""<b>w2</b> · <span class="warn">loading the model"""), both)
+    val loading = page(worker("w2", None))
+    assert(!loading.contains("worker(s) ready") && !loading.contains("no worker connected"), loading)
+  }
+
   test("revoking the admin key ends its sessions") {
     withGateway { (port, _, keys, adminKey, _) =>
       val session = sessionFrom(postForm(port, "/modlypass/admin/login", s"username=bjorn&password=${enc(adminKey)}"))

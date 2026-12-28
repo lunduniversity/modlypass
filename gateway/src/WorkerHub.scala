@@ -32,14 +32,18 @@ final class WorkerHub(limits: WorkerHub.Limits = WorkerHub.Limits(), log: String
     try body
     finally lock.unlock()
 
-  /** Connected workers and waiting requests, for the health check. */
-  def status: (workers: Int, waiting: Int) = locked((workers = workers.size, waiting = queue.size))
+  /** Workers that take requests, workers that are loading their model, and waiting requests, for the health check. */
+  def status: (workers: Int, loading: Int, waiting: Int) = locked {
+    val ready = workers.values.count(_.isReady)
+    (workers = ready, loading = workers.size - ready, waiting = queue.size)
+  }
 
   /** What the admin page shows about each connected worker (no keys, no content). */
   def views: List[WorkerView] = locked(workers.values.toList.map(w =>
-    WorkerView(w.id, w.hello, w.protocol, w.keyName, w.from, w.connectedAt, w.busy, w.latest.map(_.status), w.latest.map(_.at))))
+    WorkerView(w.id, w.hello, w.protocol, w.keyName, w.from, w.connectedAt, w.busy, w.latest.map(_.status), w.latest.map(_.at), w.readyAt)))
 
-  private def loads: List[Load] = workers.values.map(w => Load(w.id, math.min(w.hello.slots, limits.maxSlotsPerWorker), w.busy)).toList
+  /** Only workers that are ready: one that loads its model gets no requests (PROTOCOL.md rule 1). */
+  private def loads: List[Load] = workers.values.filter(_.isReady).map(w => Load(w.id, math.min(w.hello.slots, limits.maxSlotsPerWorker), w.busy)).toList
 
   private def take(id: WorkerId, key: KeyName): Slot =
     val w = workers(id)
@@ -67,7 +71,7 @@ final class WorkerHub(limits: WorkerHub.Limits = WorkerHub.Limits(), log: String
     val before = queue
     queue = queue :+ me
     try
-      Routing.admit(workers.size, turnFor(me).isDefined, before.size, limits.maxWaiting,
+      Routing.admit(workers.values.count(_.isReady), turnFor(me).isDefined, before.size, limits.maxWaiting,
           key.isDefined, before.count(_.key == key), limits.maxWaitingPerKey) match
         case Admission.NoWorker => Left(Refusal.NoWorker)
         case Admission.Busy => Left(Refusal.Busy)
@@ -165,7 +169,7 @@ final class WorkerHub(limits: WorkerHub.Limits = WorkerHub.Limits(), log: String
               if !w.gone then workers(w.id) = w // it may have closed again already
               changed.signalAll()
             }
-            log(s"worker ${w.id} connected: key=${Gateway.safeToken(keyName)} from=${Gateway.safeToken(from)} model=${Gateway.safeToken(h.model)} slots=${h.slots} node=${Gateway.safeToken(h.node)} gpu=${Gateway.safeToken(h.gpu.trim.replace(' ', '_'))} protocol=$v")
+            log(s"worker ${w.id} connected: key=${Gateway.safeToken(keyName)} from=${Gateway.safeToken(from)} model=${Gateway.safeToken(h.model)} slots=${h.slots} node=${Gateway.safeToken(h.node)} gpu=${Gateway.safeToken(h.gpu.trim.replace(' ', '_'))} protocol=$v ${if w.isReady then "ready" else "loading"}")
             heartbeat(w)
   }
 
@@ -176,7 +180,18 @@ final class WorkerHub(limits: WorkerHub.Limits = WorkerHub.Limits(), log: String
       case ToGateway.End(id) => offer(w, id, Event.Done); w.inFlight.remove(id)
       case ToGateway.Failed(id, message) => offer(w, id, Event.Failed(message)); w.inFlight.remove(id)
       case s: ToGateway.Status => w.latest = Some((status = s, at = java.time.Instant.now()))
+      case _: ToGateway.Ready => becameReady(w)
       case _: ToGateway.Hello => () // handled before
+
+  private def becameReady(w: Worker): Unit =
+    val first = locked {
+      val was = w.isReady
+      if !was then w.readyAt = Some(java.time.Instant.now())
+      changed.signalAll() // requests may wait for a free slot on another worker
+      !was
+    }
+    if first then log(s"worker ${w.id} ready after ${java.time.Duration.between(w.connectedAt, java.time.Instant.now()).toSeconds} s")
+    else w.ws.close(1002, "ready sent twice")
 
   /** Pass an event on. If the client has fallen too far behind, stop the request on the worker
     * and end the reply, rather than buffering without limit.
@@ -249,7 +264,8 @@ object WorkerHub {
     connectedAt: java.time.Instant,
     busy: Int,
     status: Option[ToGateway.Status],
-    statusAt: Option[java.time.Instant]
+    statusAt: Option[java.time.Instant],
+    readyAt: Option[java.time.Instant] // None while it loads its model
   )
 
   /** Why a request got no slot. */
@@ -270,6 +286,9 @@ object WorkerHub {
     val connectedAt: java.time.Instant = java.time.Instant.now()
     @volatile private[WorkerHub] var latest: Option[(status: ToGateway.Status, at: java.time.Instant)] = None
     private[WorkerHub] var busy = 0
+    // Before version 3 a worker connects when its model is ready.
+    private[WorkerHub] var readyAt: Option[java.time.Instant] = Option.when(protocol < Protocol.ReadySince)(connectedAt)
+    private[WorkerHub] def isReady: Boolean = readyAt.isDefined
     @volatile private[WorkerHub] var gone = false
     @volatile private[WorkerHub] var lastPong: Long = System.nanoTime()
     private[WorkerHub] val inFlight = Concurrent.KeyValueStore[RequestId, InFlight]()

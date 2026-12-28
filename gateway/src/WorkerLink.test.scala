@@ -67,6 +67,9 @@ class WorkerLinkTest extends munit.FunSuite {
     while !cond && System.nanoTime() < deadline do Thread.sleep(20)
     cond
 
+  /** The gateway has got `ready` from a worker. A little later than the link's own workerId. */
+  def awaitReady(port: Int): Boolean = awaitTrue(5.seconds)(health(port).contains("\"workers\":1"))
+
   def chat(port: Int, content: String = "hi") =
     http.send(HttpRequest.newBuilder(URI.create(s"http://127.0.0.1:$port/modlypass/v1/chat/completions"))
       .header("Content-Type", "application/json")
@@ -78,7 +81,7 @@ class WorkerLinkTest extends munit.FunSuite {
     val (gw, logFile) = startGateway()
     val w = link(gw.port, model)
     try
-      assert(awaitTrue(5.seconds)(w.workerId.isDefined), "worker did not connect")
+      assert(awaitReady(gw.port), "worker did not connect")
       val res = chat(gw.port)
       assertEquals(res.statusCode(), 200)
       assertEquals(res.body(), sse.map(_ + "\n\n").mkString)
@@ -96,7 +99,7 @@ class WorkerLinkTest extends munit.FunSuite {
     val (gw, _) = startGateway()
     val w = link(gw.port, model)
     try
-      assert(awaitTrue(5.seconds)(w.workerId.isDefined))
+      assert(awaitReady(gw.port))
       val res = http.send(HttpRequest.newBuilder(URI.create(s"http://127.0.0.1:${gw.port}/modlypass/v1/fail"))
         .POST(HttpRequest.BodyPublishers.ofString("{}")).build(), HttpResponse.BodyHandlers.ofString())
       assertEquals(res.statusCode(), 400)
@@ -117,7 +120,7 @@ class WorkerLinkTest extends munit.FunSuite {
     val w = WorkerLink.start(WorkerLink.Config(URI.create(s"ws://127.0.0.1:${gw.port}/modlypass/worker"), Some(workerKey),
       s"http://127.0.0.1:${model.port}", threeSlots, backendKey = Some("k1")), line => println(s"[worker] $line"))
     try
-      assert(awaitTrue(5.seconds)(w.workerId.isDefined))
+      assert(awaitReady(gw.port))
       val codes = java.util.concurrent.ConcurrentLinkedQueue[Int]()
       val clients = List.fill(3)(Thread.ofVirtual().start(() => codes.add(chat(gw.port).statusCode())))
       clients.foreach(_.join())
@@ -133,7 +136,7 @@ class WorkerLinkTest extends munit.FunSuite {
     val (gw, _) = startGateway()
     val w = link(gw.port, model)
     try
-      assert(awaitTrue(5.seconds)(w.workerId.isDefined))
+      assert(awaitReady(gw.port))
       assertEquals(chat(gw.port).statusCode(), 502)
     finally
       w.stop(); gw.stop()
@@ -144,7 +147,7 @@ class WorkerLinkTest extends munit.FunSuite {
     val (gw, _) = startGateway()
     val w = link(gw.port, model)
     try
-      assert(awaitTrue(5.seconds)(w.workerId.isDefined))
+      assert(awaitReady(gw.port))
       val reply = http.send(HttpRequest.newBuilder(URI.create(s"http://127.0.0.1:${gw.port}/modlypass/v1/chat/completions"))
         .POST(HttpRequest.BodyPublishers.ofString("""{"model":"m:1","stream":true,"messages":[{"role":"user","content":"slow"}]}""")).build(),
         HttpResponse.BodyHandlers.ofInputStream())
@@ -169,6 +172,7 @@ class WorkerLinkTest extends munit.FunSuite {
       val (gw2, _) = startGateway(port)
       try
         assert(awaitTrue(10.seconds)(w.workerId.isDefined), "the worker did not reconnect")
+        assert(awaitReady(port))
         assertEquals(chat(port).statusCode(), 200)
       finally gw2.stop()
     finally
@@ -212,7 +216,8 @@ class WorkerLinkTest extends munit.FunSuite {
       line => println(s"[worker] $line"))
     try
       assert(awaitTrue(5.seconds)(gw.hub.views.headOption.flatMap(_.status).isDefined), "no status arrived")
-      assertEquals(gw.hub.views.head.protocol, 2)
+      assertEquals(gw.hub.views.head.protocol, Protocol.Version)
+      assert(awaitReady(gw.running.port))
       assertEquals(chat(gw.running.port).statusCode(), 200)
       assert(awaitTrue(5.seconds)(gw.hub.views.head.status.exists(s => s.served >= 1 && s.gpuUtilPercent == 12)),
         gw.hub.views.head.status)
@@ -239,6 +244,56 @@ class WorkerLinkTest extends munit.FunSuite {
       assertEquals(chat(gw.running.port).statusCode(), 200)
     finally
       w.stop(); gw.running.stop(); model.stop()
+  }
+
+  /** A link whose model is loaded when the test opens the latch, and a gateway that speaks up to this version. */
+  def withLoadingLink(highestProtocol: Int)(f: (Gateway.Settings, WorkerHub, Int, WorkerLink.Running, java.util.concurrent.CountDownLatch, FakeModel) => Unit): Unit =
+    val model = FakeModel()
+    val logFile = Files.createTempDirectory("modlypass-gw").resolve("gateway.log")
+    val settings = Gateway.Settings("127.0.0.1", 0, URI.create("http://127.0.0.1:1"), logFile, keysFile = store)
+    val gw = Gateway.serveWithHub(settings, WorkerHub.Limits(highestProtocol = highestProtocol))
+    val loaded = java.util.concurrent.CountDownLatch(1)
+    val w = WorkerLink.start(
+      WorkerLink.Config(URI.create(s"ws://127.0.0.1:${gw.running.port}/modlypass/worker"), Some(workerKey), model.url, hello,
+        modelReady = loaded, statusEvery = 100.millis, maxBackoffSeconds = 1),
+      line => println(s"[worker] $line"))
+    try f(settings, gw.hub, gw.running.port, w, loaded, model)
+    finally { w.stop(); gw.running.stop(); model.stop() }
+
+  test("the link connects while the model is loading, and gets requests when it is ready, in the same connection") {
+    withLoadingLink(highestProtocol = 3) { (_, hub, port, w, loaded, _) =>
+      assert(awaitTrue(5.seconds)(hub.views.headOption.exists(_.status.isDefined)), "no status while the model is loading")
+      val id = w.workerId
+      assertEquals((hub.status.workers, hub.status.loading), (0, 1))
+      assertEquals(chat(port).statusCode(), 503)
+      loaded.countDown()
+      assert(awaitReady(port), "the gateway was not told that the model is ready")
+      assertEquals(chat(port).statusCode(), 200)
+      assertEquals(w.workerId, id, "the connection was replaced")
+    }
+  }
+
+  test("with a gateway that speaks only protocol 2 the link stays away until the model is ready") {
+    withLoadingLink(highestProtocol = 2) { (_, hub, port, w, loaded, _) =>
+      Thread.sleep(1500) // longer than the longest backoff
+      assertEquals((w.workerId, hub.views), (None, Nil))
+      loaded.countDown()
+      assert(awaitReady(port), "the worker did not come back")
+      assertEquals(hub.views.head.protocol, 2)
+      assertEquals(w.workerId, Some("w2"), "it came back before the model was ready")
+      assertEquals(chat(port).statusCode(), 200)
+    }
+  }
+
+  test("a link that waits for the model can be stopped, whatever the gateway speaks") {
+    for version <- List(2, 3) do
+      withLoadingLink(highestProtocol = version) { (_, hub, _, w, _, _) =>
+        Thread.sleep(500)
+        val t0 = System.nanoTime()
+        w.stop()
+        assert(System.nanoTime() - t0 < 2.seconds.toNanos, "stop took too long")
+        assert(awaitTrue(5.seconds)(hub.views.isEmpty), "the gateway still has the worker")
+      }
   }
 
   test("stop closes normally and the gateway counts no worker") {

@@ -36,7 +36,9 @@ worker/show-queue.sh                   # PENDING (with expected start) or RUNNIN
 worker/log.sh                          # follow the last job's log; Ctrl-C leaves the job running
 ```
 
-Ready when the log says `connected to the gateway as w1`. With Ollama 0.40.19 the warm-up takes
+The worker connects as soon as the job has started: the log says `connected to the gateway as w1`. Ready
+when it says `ready: OpenAI-compatible API at ...`; until then the gateway shows it as loading the model
+(`"loading":1` in `/modlypass/health`, and on the admin page) and sends it no requests. With Ollama 0.40.19 the warm-up takes
 about 45 s the first time (one-time start-up cost); later requests are fast. A job runs for `TIME` (default 8 h);
 the worker stops by itself 2 minutes before the end. For debugging in this terminal:
 `worker/start-interactive.sh` (Ctrl-C stops it).

@@ -111,8 +111,13 @@ object AdminPage {
   def page(v: View): String =
     val up = Duration.between(v.startedAt, v.now)
     val summary =
-      val state = if v.workers.isEmpty then """<span class="bad">no worker connected: start a job</span>"""
-        else s"""<span class="ok">${v.workers.size} worker(s) connected</span>"""
+      val (ready, loading) = v.workers.partition(_.readyAt.isDefined)
+      val state =
+        if v.workers.isEmpty then """<span class="bad">no worker connected: start a job</span>"""
+        else List(
+          Option.when(ready.nonEmpty)(s"""<span class="ok">${ready.size} worker(s) ready</span>"""),
+          Option.when(loading.nonEmpty)(s"""<span class="warn">${loading.size} worker(s) loading the model</span>"""),
+        ).flatten.mkString(" · ")
       s"""<p>$state · ${v.waiting} request(s) waiting · gateway ${escape(v.version)}, up ${up.toHours} h ${up.toMinutesPart} min
          |· ${escape(clock(v.now, v.zone))}</p>""".stripMargin
 
@@ -127,7 +132,8 @@ object AdminPage {
            |</table>
            |<p class="muted">status ${w.statusAt.fold("?")(t => ago(t, v.now))}</p>""".stripMargin
       }
-      s"""<div class="card"><b>${escape(w.id)}</b> · ${escape(w.hello.node)} · ${escape(w.hello.gpu)} ·
+      val phase = if w.readyAt.isDefined then """<span class="ok">ready</span>""" else """<span class="warn">loading the model</span>"""
+      s"""<div class="card"><b>${escape(w.id)}</b> · $phase · ${escape(w.hello.node)} · ${escape(w.hello.gpu)} ·
          |busy ${w.busy} of ${w.hello.slots} · protocol ${w.protocol} · key ${escape(w.keyName)} · from ${escape(w.from)} ·
          |connected ${ago(w.connectedAt, v.now)}$st</div>""".stripMargin
     }.mkString

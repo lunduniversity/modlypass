@@ -9,11 +9,14 @@ object Protocol {
   type RequestId = Long
 
   /** The highest version this code speaks, and the lowest the gateway still accepts (rule 6). */
-  val Version = 2
+  val Version = 3
   val LowestVersion = 1
 
   /** The first version with the status message. */
   val StatusSince = 2
+
+  /** The first version where a worker connects before its model is loaded, and says when it is ready. */
+  val ReadySince = 3
 
   /** One of the project user's own Slurm jobs, as the worker sees it in the queue. Empty text
     * means unknown. */
@@ -59,11 +62,15 @@ object Protocol {
       served: Long = 0,
       uptimeSeconds: Long = 0
     )
+    /** Version 3: the model server answers, so requests may come. Sent once in each connection. */
+    @serializeDefaults(true) @key("ready")
+    case Ready()
   }
 
   /** Whether a message may be sent once `version` has been agreed. */
   def allowedIn(version: Int, m: ToGateway): Boolean = m match
     case _: ToGateway.Status => version >= StatusSince
+    case _: ToGateway.Ready => version >= ReadySince
     case _ => true
 
   def encode(m: ToWorker): String = write(m)

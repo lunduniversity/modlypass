@@ -200,7 +200,7 @@ effects in them.
 | Directory | Runs on | What it does | Dependencies |
 |---|---|---|---|
 | `worker/` | HPC GPU node | Starts Ollama, checks the GPU, the port and the model, loads the model, reports how much of it is on the GPU, sends a warm-up chat request so the first user does not wait for the cold start, writes node and port to `~/.local/state/modlypass/worker.properties`. Then either connects out to the gateway over WebSocket (`--gateway`, iteration 2) or prints the SSH tunnel command as before. `--attach URL` uses a model server that already runs instead | os-lib, upickle, `common/` |
-| `gateway/` | gateway host | Jetty 12 behind a thin Scala facade (`Server.scala`). Relays `/modlypass/v1/*` to a connected worker (first-come queue, slots, cancel), or to the backend URL (the SSH tunnel) when no worker is connected; accepts workers at `/modlypass/worker` with a worker key; `/modlypass/health` shows workers and queue; `/modlypass/` is a public info page; one metadata line per request (never content) to the console and `~/.local/state/modlypass/gateway.log`; the relay is loopback-only until API keys come | Jetty 12, upickle, `common/` |
+| `gateway/` | gateway host | Jetty 12 behind a thin Scala facade (`Server.scala`). Relays `/modlypass/v1/*` to a connected worker (first-come queue, slots, cancel), or to the backend URL (the SSH tunnel) when no worker is connected; accepts workers at `/modlypass/worker` with a worker key; `/modlypass/health` shows how many workers are ready, how many are loading their model, and the queue; `/modlypass/` is a public info page; one metadata line per request (never content) to the console and `~/.local/state/modlypass/gateway.log`; the relay is loopback-only until API keys come | Jetty 12, upickle, `common/` |
 | `client/` | your machine | Dumb terminal chat: reads prompts from stdin, keeps the conversation, prints the streamed reply and the time to first token (`/reset`, `/quit`) | ujson |
 | `common/` | (shared) | Code used by more than one project, included with `//> using file ../common/src`: the protocol messages of [`PROTOCOL.md`](PROTOCOL.md), the worker's side of the connection (`WorkerLink.scala`), the key rules, and thin wrappers over the JDK's concurrency classes | upickle |
 
@@ -254,13 +254,13 @@ at start), in Pi `"apiKey": "!cat /home/<you>/.config/modlypass/api-key"` (run p
 (`user=<name>`), never the key itself.
 
 **Admin page:** `https://<public-host>/modlypass/admin` (or `http://localhost:8099/modlypass/admin`
-through the tunnel) shows the connected workers with their latest status (GPU use and memory,
+through the tunnel) shows the connected workers, whether they are ready or still loading the model, and their latest status (GPU use and memory,
 model, Slurm job and its end, requests served), your Slurm jobs including waiting ones, and the
 latest lines of the metadata log. Read-only; it reloads every 30 s and works on a phone. Create a
 login with `scala run gateway -- admin-key new <name>`: the user name is `<name>`, the password
 the key, and the browser can save both. Sessions last 12 hours; revoking the key ends them; 5
 failed attempts per address lock it out for 15 minutes. Worker status needs workers with
-protocol version 2 (this version or later).
+protocol version 2 or later, and a worker shows up while it is loading only from version 3.
 
 Without a reverse proxy, coding agents on the teacher's machine reach the gateway through an SSH
 tunnel: `client/tunnel.sh <gateway-host>` (or `GATEWAY_SSH=<ssh-host>` in the settings file),

@@ -16,6 +16,7 @@
 import java.net.URI
 import java.net.http.{HttpClient, HttpRequest, HttpResponse}
 import java.time.Duration
+import java.util.concurrent.CountDownLatch
 
 @main def startModelWorker(args: String*): Unit = Worker.run(args)
 
@@ -313,7 +314,8 @@ object Worker {
   /** Connect out to the gateway and relay to `backend`. Returns the running link. */
   private def connectOut(s: Settings, gatewayUrl: String, backend: String, node: Host, gpu: String,
       status: () => Protocol.ToGateway.Status = () => new Protocol.ToGateway.Status(),
-      backendKey: Option[String] = None): WorkerLink.Running =
+      backendKey: Option[String] = None,
+      modelReady: CountDownLatch = CountDownLatch(0)): WorkerLink.Running =
     val key = readKey(s.keyFile) match
       case Left(msg) => fail(msg)
       case Right(None) => fail(missingKeyHint(s.keyFile))
@@ -322,7 +324,8 @@ object Worker {
       say("WARNING: plain ws:// to another host: the worker key and prompts travel unencrypted (allowed only until HTTPS works)")
     say(s"connecting out to the gateway at $gatewayUrl")
     val link = WorkerLink.start(
-      WorkerLink.Config(URI.create(gatewayUrl), key, backend, helloFor(s, node, gpu), status = status, backendKey = backendKey),
+      WorkerLink.Config(URI.create(gatewayUrl), key, backend, helloFor(s, node, gpu), status = status, backendKey = backendKey,
+        modelReady = modelReady),
       line => say(line))
     // Ctrl-C or the end of the Slurm job: close normally (1000) so the gateway knows at once.
     Runtime.getRuntime.addShutdownHook(Thread(() => link.stop()))
@@ -475,13 +478,22 @@ object Worker {
       case Right(gpus) => gpus.headOption.map(_.takeWhile(_ != ',').trim).getOrElse("unknown")
 
     val base = s"http://127.0.0.1:${s.port}"
+    val apiKey = s.engine match
+      case Engine.Ollama => None
+      case Engine.Vllm => Some(java.util.UUID.randomUUID().toString) // from SecureRandom; lives as long as this job
+    // Connect before the model is loaded, which takes minutes, so that the gateway can show that
+    // the job has started. It sends no requests until modelReady opens (PROTOCOL.md, sequence 1).
+    val modelReady = CountDownLatch(1)
+    val jobEnds = jobEnd()
+    val link = s.gateway.map(g => connectOut(s, g, base, node, gpu, statusSource(s, jobEnds), apiKey, modelReady))
     val server = s.engine match
       case Engine.Ollama => startOllama(s, base)
-      case Engine.Vllm => startVllm(s, base)
+      case Engine.Vllm => startVllm(s, base, apiKey.get) // made above for this engine
     val proc = server.proc
 
     server.ready match
       case Left(msg) =>
+        link.foreach(_.stop())
         proc.destroy()
         fail(msg)
       case Right(()) =>
@@ -490,8 +502,7 @@ object Worker {
         say(s"ready: OpenAI-compatible API at $base/v1 on $node")
         say(s"info written to ${s.infoFile}")
         if s.bind == "0.0.0.0" then say("NOTE: bound to 0.0.0.0, so other cluster users can reach this server while it runs")
-        val jobEnds = jobEnd()
-        val link = s.gateway.map(g => connectOut(s, g, base, node, gpu, statusSource(s, jobEnds), server.apiKey))
+        modelReady.countDown()
         if link.isEmpty then say(s"on the gateway host, run:  ${tunnelCommand(user, node, s)}")
         // Only in a terminal; in a batch job Slurm's time limit ends the worker.
         if Option(System.console()).exists(_.isTerminal) then say(s"Ctrl-C stops the worker and ${s.engine}")
@@ -508,8 +519,8 @@ object Worker {
           sys.exit(1)
   }
 
-  /** A model server that has been started: its process, whether it became ready, and its key. */
-  private type Started = (proc: os.SubProcess, ready: Either[String, Unit], apiKey: Option[String])
+  /** A model server that has been started: its process, and whether it became ready. */
+  private type Started = (proc: os.SubProcess, ready: Either[String, Unit])
 
   private def startOllama(s: Settings, base: String): Started =
     os.makeDir.all(s.logFile / os.up)
@@ -529,13 +540,12 @@ object Worker {
     yield
       if share >= 0.99 then say(f"${share * 100}%.0f%% of the model is on the GPU")
       else say(f"WARNING: only ${share * 100}%.0f%% of the model is on the GPU; the rest runs on CPU and will be slow")
-    (proc = proc, ready = ready, apiKey = None)
+    (proc = proc, ready = ready)
 
   /** vLLM loads the model at start, minutes for a large one, and answers /health when ready. */
   private val VllmStartWithin: Duration = Duration.ofMinutes(20)
 
-  private def startVllm(s: Settings, base: String): Started =
-    val key = java.util.UUID.randomUUID().toString // from SecureRandom; lives as long as this job
+  private def startVllm(s: Settings, base: String, key: String): Started =
     os.makeDir.all(s.logFile / os.up)
     os.makeDir.all(s.vllm.cacheDir)
     val cmd = vllmCommand(s, s.vllm.sif.get, s.vllm.modelDir.get) // checked in checkCombination
@@ -550,10 +560,10 @@ object Worker {
       serves <- servesModel(models, s.model)
       _ <- if serves then Right(()) else Left(s"vllm does not serve ${s.model}: $models")
       _ <- if Http.get(s"$base/v1/models", Duration.ofSeconds(10)).isLeft then Right(())
-           else Left("vllm answers without its API key; not connecting it to the gateway")
+           else Left("vllm answers without its API key; the gateway gets no access to it")
       _ <- warmUp(base, s, Some(key))
     yield ()
-    (proc = proc, ready = ready, apiKey = Some(key))
+    (proc = proc, ready = ready)
 
   private def vllmFiles(s: Settings): Either[String, Unit] =
     val problems = List(

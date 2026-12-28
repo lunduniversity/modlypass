@@ -40,16 +40,16 @@ object Routing {
     case Wait      // join the queue
     case Busy      // the queue is full: refuse at once
     case KeyBusy   // this key has its share of the queue already: refuse at once
-    case NoWorker  // no worker is connected: use the fallback backend, if any
+    case NoWorker  // no worker is ready: use the fallback backend, if any
   }
 
   /** `waiting` and `waitingOfKey` count the requests that waited before this one came. A key with
     * nothing in the queue may always join it, also when it is full: otherwise the keys that fill
     * the queue shut the others out. So the queue holds at most `maxWaiting` and one per key.
     */
-  def admit(workersConnected: Int, myTurn: Boolean, waiting: Int, maxWaiting: Int,
+  def admit(workersReady: Int, myTurn: Boolean, waiting: Int, maxWaiting: Int,
       hasKey: Boolean = false, waitingOfKey: Int = 0, maxWaitingPerKey: Int = Int.MaxValue): Admission =
-    if workersConnected == 0 then Admission.NoWorker
+    if workersReady == 0 then Admission.NoWorker
     else if myTurn then Admission.Go
     else if hasKey && waitingOfKey == 0 then Admission.Wait
     else if hasKey && waitingOfKey >= maxWaitingPerKey then Admission.KeyBusy

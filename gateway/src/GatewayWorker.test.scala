@@ -106,7 +106,13 @@ class GatewayWorkerTest extends munit.FunSuite {
     w.next() match
       case Some(ToWorker.Welcome(_, v)) => assertEquals(v, Protocol.Version)
       case other => fail(s"expected welcome, got $other")
+    val before = readyWorkers(port)
+    w.send(ToGateway.Ready())
+    assert(eventually(readyWorkers(port) > before), "the worker did not become ready")
     w
+
+  /** How many workers the health check counts as ready. */
+  def readyWorkers(port: Int): Int = ujson.read(health(port))("workers").num.toInt
 
   /** As withGateway, with access to the hub's view of the workers. */
   def withHub[A](limits: WorkerHub.Limits = WorkerHub.Limits())(f: (Int, WorkerHub) => A): A =
@@ -164,6 +170,74 @@ class GatewayWorkerTest extends munit.FunSuite {
       assertEquals(welcomedAs(w), 1)
       assert(eventually(hub.views.nonEmpty))
       assertEquals(hub.views.head.status, None)
+    }
+  }
+
+  test("protocol 3: a worker that loads its model gets no requests, and clients are told; when it is ready it gets them") {
+    withHub(WorkerHub.Limits(maxWait = 3.seconds)) { (port, hub) => // a request that waits by mistake ends soon
+      val w = FakeWorker(port)
+      w.hello(protocol = 3)
+      assertEquals(welcomedAs(w), 3)
+      assert(eventually(hub.status.loading == 1))
+      assertEquals(hub.status.workers, 0)
+      assertEquals(hub.views.map(_.readyAt), List(None))
+      val h = ujson.read(health(port))
+      assertEquals((h("status").str, h("workers").num, h("loading").num), ("degraded", 0.0, 1.0))
+      w.send(status) // the state of the job is shown also while it loads
+      assert(eventually(hub.views.head.status.contains(status)))
+
+      val early = post(port).get()
+      assertEquals((early.statusCode(), ujson.read(early.body())("error").str), (503, Gateway.ModelLoading))
+      assertEquals(w.received.takeWithin(200.millis), None, "a request reached a worker that is not ready")
+
+      w.send(ToGateway.Ready())
+      assert(eventually(hub.status.workers == 1))
+      assertEquals(hub.status.loading, 0)
+      val reply = post(port)
+      w.answer(w.nextRequest().id, sse)
+      assertEquals(reply.get().statusCode(), 200)
+    }
+  }
+
+  test("a worker of protocol 1 or 2 is ready as soon as it is welcomed") {
+    withHub() { (port, hub) =>
+      for v <- List(1, 2) do
+        val w = FakeWorker(port)
+        w.hello(protocol = v)
+        assertEquals(welcomedAs(w), v)
+        assert(eventually(hub.status.workers == v), hub.status)
+      assertEquals(hub.status.loading, 0)
+    }
+  }
+
+  test("ready is an error in protocol 2, and the second time in protocol 3") {
+    withHub() { (port, _) =>
+      val old = FakeWorker(port)
+      old.hello(protocol = 2)
+      assertEquals(welcomedAs(old), 2)
+      old.send(ToGateway.Ready())
+      assertEquals(old.awaitClose(), Some(1002))
+      val w = connected(port)
+      w.send(ToGateway.Ready())
+      assertEquals(w.awaitClose(), Some(1002))
+    }
+  }
+
+  test("a request that waits for a busy worker goes to another one as soon as that is ready") {
+    withHub() { (port, hub) =>
+      val busy = connected(port)
+      val first = post(port)
+      val r1 = busy.nextRequest()
+      val loading = FakeWorker(port)
+      loading.hello()
+      assertEquals(welcomedAs(loading), 3)
+      val second = post(port)
+      assert(eventually(hub.status.waiting == 1))
+      loading.send(ToGateway.Ready())
+      loading.answer(loading.nextRequest().id, sse)
+      assertEquals(second.get().statusCode(), 200)
+      busy.answer(r1.id, sse)
+      assertEquals(first.get().statusCode(), 200)
     }
   }
 

@@ -256,14 +256,15 @@ object Gateway {
        |</body></html>
        |""".stripMargin
 
-  /** Ok when a worker is connected or the fallback backend answers. Names no hosts or nodes. */
-  def healthJson(backendUp: Either[String, Unit], uptimeSeconds: Long, workers: Int = 0, waiting: Int = 0): String =
+  /** Ok when a worker is ready or the fallback backend answers. Names no hosts or nodes.
+    * `workers` are those that take requests, `loading` those that are loading their model. */
+  def healthJson(backendUp: Either[String, Unit], uptimeSeconds: Long, workers: Int = 0, loading: Int = 0, waiting: Int = 0): String =
     val ok = workers > 0 || backendUp.isRight
     val backend = backendUp match
       case Right(_) => """"backend_reachable":true"""
       case Left(err) => s""""backend_reachable":false,"error":${jsonString(err)}"""
     val status = if ok then "ok" else "degraded"
-    s"""{"service":"modlypass-gateway","version":"$Version","status":"$status","workers":$workers,"waiting":$waiting,$backend,"uptime_seconds":$uptimeSeconds}"""
+    s"""{"service":"modlypass-gateway","version":"$Version","status":"$status","workers":$workers,"loading":$loading,"waiting":$waiting,$backend,"uptime_seconds":$uptimeSeconds}"""
 
   // ---------- effectful driver ----------
 
@@ -486,7 +487,7 @@ object Gateway {
       catch case e: Exception => Left(s"backend unreachable: ${e.getClass.getSimpleName}")
     val uptime = Duration.between(startedAt, Instant.now()).toSeconds
     val st = hub.status
-    respond(ex, if st.workers > 0 || probe.isRight then 200 else 503, healthJson(probe, uptime, st.workers, st.waiting))
+    respond(ex, if st.workers > 0 || probe.isRight then 200 else 503, healthJson(probe, uptime, st.workers, st.loading, st.waiting))
 
   /** Who may use the API (PRD: Feature apiKeys): through the reverse proxy over HTTPS with a valid
     * API key; on loopback (the teacher's SSH tunnel) without one. A key that looks like an API key
@@ -516,7 +517,7 @@ object Gateway {
       case Left(refused) => refused
       case Right(user) => relayAllowed(ex, s, hub, limits, user).copy(user = user)
 
-  /** A connected worker first; the backend URL (the SSH tunnel) only when no worker is connected. */
+  /** A worker first; the backend URL (the SSH tunnel) only when no worker is ready. */
   private def relayAllowed(ex: Exchange, s: Settings, hub: WorkerHub, limits: WorkerHub.Limits, user: Option[String]): Outcome =
     (backendUri(s.backend, ex.path, ex.rawQuery), Routing.workerPath(Prefix, ex.path, ex.rawQuery)) match
       case (Some(target), Some(workerPath)) =>
@@ -527,7 +528,8 @@ object Gateway {
         val got = hub.acquire(if ex.method == "GET" then None else user, () => ex.clientGone) // the model list is not held by the cap
         val waitMs = (System.nanoTime() - t0) / 1000000
         got match
-          case Left(WorkerHub.Refusal.NoWorker) => forward(ex, target, requestBody, facts)
+          case Left(WorkerHub.Refusal.NoWorker) =>
+            forward(ex, target, requestBody, facts, ifNothingThere = if hub.status.loading > 0 then ModelLoading else NoModel)
           case Left(WorkerHub.Refusal.Busy) =>
             withFacts(respond(ex, 503, """{"error":"all model slots are busy and the queue is full; try again in a minute"}"""))
           case Left(WorkerHub.Refusal.KeyBusy) =>
@@ -622,7 +624,11 @@ object Gateway {
     * fallback backend: a normal state, since the model runs as a batch job. */
   val NoModel = "No model is running right now. It runs at a computing centre and is not always up; please try again later."
 
-  private def forward(ex: Exchange, target: URI, requestBody: Array[Byte], facts: (model: Option[String], stream: Option[Boolean])): Outcome =
+  /** The same while a worker is loading its model. */
+  val ModelLoading = "The model is being loaded right now. That takes some minutes; please try again soon."
+
+  private def forward(ex: Exchange, target: URI, requestBody: Array[Byte], facts: (model: Option[String], stream: Option[Boolean]),
+      ifNothingThere: String): Outcome =
     val t0 = System.nanoTime()
     val builder = HttpRequest.newBuilder(target)
       .timeout(Duration.ofMinutes(10)) // until response headers arrive; a cold model load can take minutes
@@ -633,7 +639,7 @@ object Gateway {
     val response =
       try Right(client.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream()))
       catch
-        case _: java.net.ConnectException => Left((status = 503, message = NoModel))
+        case _: java.net.ConnectException => Left((status = 503, message = ifNothingThere))
         case e: Exception =>
           println(s"[gateway] fallback backend failed: ${e.getClass.getSimpleName}: ${e.getMessage}")
           Left((status = 502, message = "the model server failed to answer; try again in a minute"))

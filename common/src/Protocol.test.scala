@@ -101,6 +101,14 @@ class ProtocolTest extends munit.FunSuite {
     for (m, _) <- toGatewayExamples do assert(allowedIn(1, m) && allowedIn(2, m))
   }
 
+  // Version 3 adds one message type, ready (worker → gateway).
+  test("version 3: the ready example encodes and decodes as in PROTOCOL.md, and is sent only from version 3") {
+    assertEquals(encode(Ready()), """{"type":"ready"}""")
+    assertEquals(decodeToGateway("""{"type":"ready"}"""), Right(Ready()))
+    assert(!allowedIn(1, Ready()) && !allowedIn(2, Ready()) && allowedIn(3, Ready()))
+    for m <- Status() :: toGatewayExamples.map(_._1) do assert(allowedIn(3, m))
+  }
+
   test("version negotiation picks the highest common version") {
     assertEquals(negotiate(workerHighest = 1, gatewayLowest = 1, gatewayHighest = 1), Some(1))
     assertEquals(negotiate(workerHighest = 3, gatewayLowest = 1, gatewayHighest = 2), Some(2))
