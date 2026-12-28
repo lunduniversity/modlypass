@@ -250,6 +250,11 @@ Open questions we investigate with measurements before anything is decided. We a
     * Comment: Might fit at 8-bit, but one long conversation would block everyone else, and a very long prompt takes long before the first token.
   * Idea: vllmPool has
     * Spec: If vLLM becomes available: one memory pool for all requests, where each request takes only what its tokens use, so a high maximum per request and many short conversations can share the GPU.
+  * Idea: kvOffloadToRam has
+    * Spec: Let vLLM keep a second, larger KV cache in the GPU node's memory (its OffloadingConnector), so that a conversation pushed out of GPU memory is copied back instead of computed again. This uses the node's memory rather than its cores.
+    * Why: Load test on one A40, 2026-12-26: the KV cache (271k tokens) held 8 busy coding-agent sessions, just barely; with 12 and 16 it filled within minutes and the time to first token grew to 10 to 20 s, partly because evicted conversations were computed again. A prompt of 59k tokens took about 10 s to its first token. By estimate, copying a 35k conversation back from memory takes well under a second, and 100 GB holds at least 20 times what the GPU does.
+    * Comment: Limit: requests that generate at the moment still need their cache on the GPU. So this gives room for more open conversations, not for more active ones, and a slot limit is still needed. Students pause to read and think, so it should help them more than it helps load test sessions without pauses.
+    * Comment: To find out before there is a dedicated GPU, in ordinary short jobs: (1) does the qwen4 image start with the connector, given the model's mixed layer types and FP8 cache; (2) is the first token fast when an evicted conversation comes back; (3) stages of 8, 12 and 16 sessions with pauses, with and without the memory cache. (1) and (2) fit in one job of about half an hour. The job must ask Slurm for the memory; submit.sh does not do that yet. vLLM already holds about 32 GB of the model in the node's memory.
 
 * Issue: vllmIntegration has
   * Spec: Investigate what it takes to run the worker with vLLM instead of Ollama (Feature: vllmTrial), once the HPC centre has vLLM (promised, not yet available).
@@ -291,6 +296,7 @@ Open questions we investigate with measurements before anything is decided. We a
 * Issue: cpuExpertOffload relatesTo Issue: contextSize
 * Issue: cpuExpertOffload relatesTo Idea: vllmConcurrency
 * Issue: cpuExpertOffload requires Idea: researchViaGateway
+* Idea: kvOffloadToRam helps Goal: fairSharing
 * Idea: ctx256kOneSlot hurts Goal: fairSharing
 * Idea: vllmPool helps Goal: fairSharing
 * Idea: qwen38Dense hurts Goal: fairSharing
@@ -536,6 +542,10 @@ Open questions we investigate with measurements before anything is decided. We a
   * Issue: javaHomeWarning has
     * Spec: Starting the worker on the HPC centre prints "JAVA_HOME environment variable is not set". Harmless now, because scala-cli chooses the JVM from the using jvm directive, but other tools may need JAVA_HOME, so set it properly. Do not point it into scala-cli's download cache, whose layout is internal and may change.
     * Comment: Options: load the centre's Java module in the start scripts (at LUNARC 2026-11-29: Java/21 and Java/27, the default, but no 25; scala-cli still runs our code on 25), or ask coursier for the path with cs java-home, which needs cs installed.
+    * Comment: 2026-12-26: not harmless after all. The scala launcher prints the warning on stdout, where worker/exec-worker.sh reads the Java command line, so a job with the vLLM engine (which loads no module) ended at once with exit code 127. The script now skips lines before the path to java.
+    * Idea: workerJar has
+      * Spec: Build the worker to a jar in advance, on the login node, and start it in the job with java -jar. Then the job needs neither the scala launcher nor worker/exec-worker.sh, compiles and downloads nothing on the GPU node, and runs exactly the version that was built and tried.
+      * Comment: Needs Java 25 or later at a stable path on the HPC centre, not scala-cli's download cache. The java command on LUNARC's login node is 27.0.1.1 (2026-12-26), which should run a jar built for 25 (not tried); check that the GPU nodes have the same. Otherwise a JDK unpacked in the user's home. To be looked at after the concurrency test.
 
 * Feature: personalTunnel has
   * Spec: From the gateway host, an SSH tunnel through the HPC login node makes the model server reachable on a local port. The teacher enters the 2FA code once; SSH connection reuse (ControlMaster) keeps it open.

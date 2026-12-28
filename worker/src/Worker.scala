@@ -631,7 +631,9 @@ object Worker {
 
   /** Thin JDK HttpClient wrapper. Left carries the reason; a non-2xx status is a failure, never data. */
   object Http {
-    private val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()
+    // HTTP/1.1: the default (HTTP/2) sends an h2c upgrade over plain http; vLLM's uvicorn then loses the
+    // body of a POST and answers 400 (seen in quality/src/Llm.scala too).
+    private val client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).connectTimeout(Duration.ofSeconds(5)).build()
 
     def get(url: String, timeout: Duration, key: Option[String] = None): Either[String, String] =
       send(request(url, timeout, key).GET().build())

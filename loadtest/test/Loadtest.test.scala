@@ -35,6 +35,9 @@ class LoadtestTest extends munit.FunSuite {
       assertEquals(post(s"http://127.0.0.1:${p.port}/wrong/s1/v1/chat/completions").statusCode(), 404)
       val sent = ujson.read(Proxy.prepare("""{"stream":true}""".getBytes, thinking = false))
       assertEquals(sent("chat_template_kwargs")("enable_thinking").bool, false)
+      def effort(thinking: Boolean) =
+        ujson.read(Proxy.prepare("""{"reasoning_effort":"low"}""".getBytes, thinking)).obj.contains("reasoning_effort")
+      assertEquals((effort(false), effort(true)), (false, true), "dropped only when thinking is off")
       assertEquals(sent("stream_options")("include_usage").bool, true)
     finally { p.stop(); fake.stop() }
   }

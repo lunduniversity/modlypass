@@ -208,4 +208,19 @@ class WorkerTest extends munit.FunSuite {
     assertEquals(servesModel(reply, "R"), Right(false))
     assert(servesModel("nope", "Q").isLeft)
   }
+
+  test("requests to the model server ask for no HTTP/2 upgrade, which vLLM's web server cannot handle") {
+    val seen = java.util.concurrent.atomic.AtomicReference[(upgrade: Boolean, body: String)]()
+    val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+    server.createContext("/", ex =>
+      seen.set((upgrade = ex.getRequestHeaders.containsKey("Upgrade"), body = String(ex.getRequestBody.readAllBytes())))
+      ex.sendResponseHeaders(200, -1)
+      ex.close())
+    server.start()
+    try
+      val url = s"http://127.0.0.1:${server.getAddress.getPort}/v1/chat/completions"
+      assert(Http.postJson(url, "{}", java.time.Duration.ofSeconds(5)).isRight)
+      assertEquals(seen.get, (upgrade = false, body = "{}"))
+    finally server.stop(0)
+  }
 }
