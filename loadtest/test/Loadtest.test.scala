@@ -100,6 +100,11 @@ class LoadtestTest extends munit.FunSuite {
       val long = ask("x" * 1000, 7)
       assertEquals(long.statusCode(), 400)
       assertEquals(ujson.read(long.body())("error")("type").str, "BadRequestError")
+      def withEffort(isThinking: Boolean) = send(s"${m.url}/v1/chat/completions", Some(ujson.Obj("max_tokens" -> 1, "messages" -> ujson.Arr(),
+        "reasoning_effort" -> "low", "chat_template_kwargs" -> ujson.Obj("enable_thinking" -> isThinking)).render()))
+      assertEquals(withEffort(isThinking = true).statusCode(), 200)
+      assertEquals(withEffort(isThinking = false).statusCode(), 400)
+      assert(withEffort(isThinking = false).body().contains("conflict thinking settings"))
       assertEquals(m.load, (running = 0, waiting = 0))
     finally m.stop()
   }

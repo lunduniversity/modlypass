@@ -268,6 +268,9 @@ configuration: keep it in a file only you can read and let the agent read it, in
 at start), in Pi `"apiKey": "!cat /home/<you>/.config/modlypass/api-key"` (run per request). The metadata log names the key
 (`user=<name>`), never the key itself.
 
+**Thinking:** with `THINKING=off` in the gateway's settings the model answers without thinking first,
+for everybody and whatever the coding agent asks for. The default, `client`, lets each request decide.
+
 **Admin page:** `https://<public-host>/modlypass/admin` (or `http://localhost:8099/modlypass/admin`
 through the tunnel) shows the connected workers, whether they are ready or still loading the model, and their latest status (GPU use and memory,
 model, Slurm job and its end, requests served), your Slurm jobs including waiting ones, and the

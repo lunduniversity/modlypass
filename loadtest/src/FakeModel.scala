@@ -66,7 +66,7 @@ final class FakeModel(config: GpuSim.Config = GpuSim.Config(), requestedPort: In
     val request = ujson.read(ex.getRequestBody.readAllBytes())
     val prompt = promptTokens(request)
     val most = maxTokens(request)
-    GpuSim.checkContext(prompt, most, config) match
+    checkThinking(request).flatMap(_ => GpuSim.checkContext(prompt, most, config)) match
       case Left(message) => json(ex, 400, ujson.Obj("error" -> ujson.Obj(
         "message" -> message, "type" -> "BadRequestError", "param" -> ujson.Null, "code" -> 400)))
       case Right(_) =>
@@ -111,6 +111,13 @@ object FakeModel {
 
   def maxTokens(request: ujson.Value): Option[Int] =
     List("max_completion_tokens", "max_tokens").flatMap(request.obj.get).collectFirst { case ujson.Num(n) => n.toInt }
+
+  /** Pure: vLLM refuses a request that turns thinking off and also says how much to think. */
+  def checkThinking(request: ujson.Value): Either[String, Unit] =
+    val isOff = request.obj.get("chat_template_kwargs").flatMap(_.objOpt).flatMap(_.get("enable_thinking")).contains(ujson.False)
+    request.obj.get("reasoning_effort").flatMap(_.strOpt) match
+      case Some(effort) if isOff => Left(s"conflict thinking settings: enable_thinking=False reasoning_effort='$effort'")
+      case _ => Right(())
 
   private def words(from: Int, to: Int): String = (from to to).map(i => s"word$i ").mkString
 

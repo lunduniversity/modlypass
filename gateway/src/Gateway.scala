@@ -43,7 +43,8 @@ object Gateway {
     plainWorkers: Boolean = false,          // allow workers over plain HTTP (only until HTTPS works)
     maxPerKey: Int = WorkerHub.Limits().maxPerKey, // requests in flight per API key
     maxSlots: Int = Routing.MaxSlots,       // requests in flight per worker, if it offers more
-    maxWaitingPerKey: Int = WorkerHub.Limits().maxWaitingPerKey // requests in the queue per API key
+    maxWaitingPerKey: Int = WorkerHub.Limits().maxWaitingPerKey, // requests in the queue per API key
+    thinking: Thinking.Mode = Thinking.Mode.Client // whether the model may think before it answers
   )
 
   /** Loopback only (the default), or all interfaces so a reverse proxy on another host can connect. */
@@ -75,7 +76,8 @@ object Gateway {
     "PLAIN_WORKERS" -> "false",
     "MAX_PER_KEY" -> WorkerHub.Limits().maxPerKey.toString,
     "MAX_SLOTS" -> Routing.MaxSlots.toString,
-    "MAX_WAITING_PER_KEY" -> WorkerHub.Limits().maxWaitingPerKey.toString
+    "MAX_WAITING_PER_KEY" -> WorkerHub.Limits().maxWaitingPerKey.toString,
+    "THINKING" -> Thinking.Mode.Client.label
   )
 
   val usage: String =
@@ -86,6 +88,7 @@ object Gateway {
       |  sharing: MAX_PER_KEY (requests at once per API key, default 2; more wait for their turn),
       |           MAX_WAITING_PER_KEY (then refused with 429, default 8),
       |           MAX_SLOTS (at most this many at once per worker, also if it offers more)
+      |  model:   THINKING (off: no thinking before the answer, for everybody; client: each request decides, default)
       |  --bind 0.0.0.0 lets a reverse proxy on another host connect; the API then needs an API key
       |  through the proxy over HTTPS (TRUSTED_PROXY), and stays open without a key on loopback only
       |  usage [--since YYYY-MM-DD] sums the log per API key
@@ -134,7 +137,8 @@ object Gateway {
       perKey <- number(merged, "MAX_PER_KEY")
       slots <- number(merged, "MAX_SLOTS")
       waiting <- number(merged, "MAX_WAITING_PER_KEY")
-    yield Settings(bind, port, backend, log, keys, nets, proxy, plain, perKey, slots, waiting)
+      thinking <- Thinking.parse(merged.getOrElse("THINKING", ""))
+    yield Settings(bind, port, backend, log, keys, nets, proxy, plain, perKey, slots, waiting, thinking)
 
   /** A setting from 1 to the most slots a worker may have. */
   private def number(settings: Map[String, String], name: String): Either[String, Int] =
@@ -524,7 +528,7 @@ object Gateway {
     (backendUri(s.backend, ex.path, ex.rawQuery), Routing.workerPath(Prefix, ex.path, ex.rawQuery)) match
       case (Some(target), Some(workerPath)) =>
         val t0 = System.nanoTime()
-        val requestBody = ex.readBody()
+        val requestBody = Thinking.settleBytes(ex.path, ex.readBody(), s.thinking)
         val facts = requestFacts(requestBody)
         def withFacts(o: Outcome) = o.copy(model = facts.model, stream = facts.stream)
         val got = hub.acquire(if ex.method == "GET" then None else user, () => ex.clientGone) // the model list is not held by the cap

@@ -594,6 +594,7 @@ Open questions we investigate with measurements before anything is decided. We a
   * Feature: adminPage
   * Feature: keyOnLoopback
   * Feature: slotLimit
+  * Feature: thinkingSetting
   * Feature: fakeModelServer
   * Test: twoClientsConcurrently
   * Test: greedyKey
@@ -897,8 +898,13 @@ Open questions we investigate with measurements before anything is decided. We a
   * Spec: A gateway setting (MAX_SLOTS) for the most requests one worker gets at once, also if the worker offers more.
   * Why: How many requests a model server handles well is known only after measuring, and the gateway can be restarted in seconds while a worker job may wait hours in the queue. It also makes requests queue in tests of the fair queue.
 
+* Feature: thinkingSetting has
+  * Spec: A gateway setting (THINKING) says whether the model may think before it answers. With off, thinking is turned off in every chat request, whatever the client asks for. With client (the default) each request decides. In both cases reasoning_effort is dropped from a request with thinking off.
+  * Why: The coding agent OpenCode sends reasoning_effort on its own at the start of a session, and vLLM refuses that together with thinking turned off (HTTP 400, "conflict thinking settings"). Students would meet that error. With off, a student needs no setting for it, and nobody takes many times more GPU time than the others by letting the model think.
+  * Comment: Built 2026-12-29. Tested with OpenCode itself and the fake model server, which refuses the same contradiction: one request in four got 400 before the change, and none after it, also without any setting for thinking in OpenCode. To try with vLLM in the next job on a GPU.
+
 * Feature: fakeModelServer has
-  * Spec: A program that answers like an OpenAI-compatible model server but has no model and needs no GPU: it lists one model, streams invented replies, and refuses a request longer than its context limit with the same kind of error as vLLM. Settings: tokens per second for one reply and for all replies together, prompt tokens read per second, requests worked on at once, reply length, context limit. It listens on loopback only.
+  * Spec: A program that answers like an OpenAI-compatible model server but has no model and needs no GPU: it lists one model, streams invented replies, and refuses, with the same kind of error as vLLM, a request longer than its context limit and one that turns thinking off but has reasoning_effort. Settings: tokens per second for one reply and for all replies together, prompt tokens read per second, requests worked on at once, reply length, context limit. It listens on loopback only.
   * Why: Lets the queue rules be tested with many clients before there is time on a GPU, and gives the same load every time.
   * Comment: Built 2026-12-26 as loadtest fake-model (Design: testWithoutGpu). The timing is a pure function with time as an argument (GpuSim), so its tests, and later tests of the queue rules, need no waiting. Tried locally with the real gateway and a worker with 4 slots: of 8 requests at once, 4 waited for the first 4 to finish.
   * Comment: The default speeds are guesses until measured on a real GPU. Not imitated yet: a shared KV cache that fills up, and reuse of an earlier prompt (prefix cache).

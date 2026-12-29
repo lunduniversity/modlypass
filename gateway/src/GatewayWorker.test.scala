@@ -89,12 +89,12 @@ class GatewayWorkerTest extends munit.FunSuite {
       HttpResponse.BodyHandlers.ofString()).body()
 
   /** A gateway whose fallback backend is unreachable, so every answer must come from a worker. */
-  def withGateway[A](limits: WorkerHub.Limits = WorkerHub.Limits())(f: (Server.Running, java.nio.file.Path) => A): A =
+  def withGateway[A](limits: WorkerHub.Limits = WorkerHub.Limits(), thinking: Thinking.Mode = Thinking.Mode.Client)(f: (Server.Running, java.nio.file.Path) => A): A =
     val dir = Files.createTempDirectory("modlypass-gw")
     val logFile = dir.resolve("gateway.log")
     val store = dir.resolve("keys")
     val key = KeyStore.create(store, Keys.Kind.Worker, "test").toOption.get
-    val gw = Gateway.serve(Gateway.Settings("127.0.0.1", 0, URI.create("http://127.0.0.1:1"), logFile, keysFile = store), limits)
+    val gw = Gateway.serve(Gateway.Settings("127.0.0.1", 0, URI.create("http://127.0.0.1:1"), logFile, keysFile = store, thinking = thinking), limits)
     keys.put(gw.port, (key = key, store = store))
     try f(gw, logFile) finally
       gw.stop()
@@ -257,6 +257,24 @@ class GatewayWorkerTest extends munit.FunSuite {
       assert(log.contains("model=m:1 stream=true prompt_tokens=7 completion_tokens=1"), log)
       assert(!log.contains("secret prompt") && !log.contains("Hi"))
     }
+  }
+
+  test("thinking: the worker gets no contradiction, and with THINKING=off never a request to think") {
+    val conflict = """{"model":"m:1","reasoning_effort":"low","chat_template_kwargs":{"enable_thinking":false}}"""
+    val wantsToThink = """{"model":"m:1","reasoning_effort":"low","chat_template_kwargs":{"enable_thinking":true}}"""
+    def relayed(mode: Thinking.Mode, body: String): ujson.Value =
+      withGateway(thinking = mode) { (gw, _) =>
+        val w = connected(gw.port)
+        val reply = post(gw.port, body)
+        val r = w.nextRequest()
+        w.answer(r.id, sse)
+        assertEquals(reply.get().statusCode(), 200)
+        r.body
+      }
+    val off = ujson.read("""{"model":"m:1","chat_template_kwargs":{"enable_thinking":false}}""")
+    assertEquals(relayed(Thinking.Mode.Client, conflict), off)
+    assertEquals(relayed(Thinking.Mode.Client, wantsToThink), ujson.read(wantsToThink))
+    assertEquals(relayed(Thinking.Mode.Off, wantsToThink), off)
   }
 
   test("a client that goes away mid-stream makes the gateway send cancel") {

@@ -137,6 +137,12 @@ class GatewayTest extends munit.FunSuite {
     assert(bad.contains("""say \"hi\"\n"""))
   }
 
+  test("THINKING: the client decides unless it is set to off") {
+    assertEquals(resolve(defaults).map(_.thinking), Right(Thinking.Mode.Client))
+    assertEquals(resolve(defaults, Map("THINKING" -> "off")).map(_.thinking), Right(Thinking.Mode.Off))
+    assert(resolve(defaults, Map("THINKING" -> "maybe")).left.exists(_.contains("THINKING")))
+  }
+
   test("MAX_PER_KEY and MAX_SLOTS: defaults, own values, and mistakes") {
     assertEquals(resolve(defaults).map(s => (s.maxPerKey, s.maxSlots)), Right((2, Routing.MaxSlots)))
     assertEquals(resolve(defaults, Map("MAX_PER_KEY" -> "3", "MAX_SLOTS" -> " 4 ")).map(s => (s.maxPerKey, s.maxSlots)), Right((3, 4)))
