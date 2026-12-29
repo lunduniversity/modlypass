@@ -37,7 +37,7 @@ object Slips {
   private def repeated(values: List[String]): Option[String] = values.diff(values.distinct).headOption
 
   private val Placeholder = "@[a-z]+@".r
-  private val Needed = List("@id@", "@key@", "@url@", "@contact@", "@course@")
+  private val Needed = List("@id@", "@key@", "@url@", "@contact@", "@course@", "@until@")
 
   /** At the beginning of a line, so that a comment can mention them. */
   private val (begin, end) = ("\n\\begin{document}", "\n\\end{document}")
@@ -77,9 +77,10 @@ object Slips {
   /** The values are put in as they are: the checks above let through nothing that LaTeX could take
     * for a command, but an underscore needs \detokenize or verbatim around it.
     */
-  def document(template: Template, url: String, contact: String, course: String, students: List[Student]): String =
+  def document(template: Template, url: String, contact: String, course: String, until: String,
+      students: List[Student]): String =
     val sheets = students.map { s =>
-      val values = Map("@id@" -> s.id, "@key@" -> s.key, "@url@" -> url, "@contact@" -> contact, "@course@" -> course)
+      val values = Map("@id@" -> s.id, "@key@" -> s.key, "@url@" -> url, "@contact@" -> contact, "@course@" -> course, "@until@" -> until)
       Placeholder.replaceAllIn(template.each, m => scala.util.matching.Regex.quoteReplacement(values(m.matched)))
     }
     template.before + sheets.mkString(newSheet) + template.after

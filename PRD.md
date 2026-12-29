@@ -476,10 +476,11 @@ Open questions we investigate with measurements before anything is decided. We a
 * Issue: keyHandout relatesTo Feature: keySlips
 
 * Feature: keySlips has
-  * Spec: A program on the admin's computer, without the gateway, makes a LaTeX document from keys.csv with one sheet for each student, to print on both sides and fold. Inside: id, key and rules of use. Outside: id, how to set up OpenCode, whom to write to when a key is lost, and links to the course page and to modlypass. The text is a LaTeX file that the admin can change; a Swedish one comes with it.
+  * Spec: A program on the admin's computer, without the gateway, makes a LaTeX document from keys.csv with one sheet for each student, to print on both sides and fold. Inside: id, key, the day of printing, the last day the key is to work, and rules of use. Outside: id, how to set up OpenCode, whom to write to when a key is lost, and links to the course page and to modlypass. The text is a LaTeX file that the admin can change; a Swedish one comes with it.
   * Spec: Each student begins on a new sheet, also when the text is longer, so that no key is on the back of another student's sheet.
   * Spec: It refuses keys.csv if others can read it, if an id or a key is there twice, or if a key is mistyped, and an address that is not HTTPS. The document is readable only by the admin, and no message shows a key.
   * Why: A key on paper leaves no copy in mail or a learning platform. The sheets have no names, so the program never sees who the students are, and a sheet that is found does not tell whose it is.
+  * Comment: The last day is only printed. The gateway has no end date for keys: they work until the admin revokes them (UseCase: endCourse).
   * Comment: Built 2026-12-29 as slips/. A shared printer may keep a copy of what it prints.
 
 * Feature: keySlips requires Feature: adminKeyCommand

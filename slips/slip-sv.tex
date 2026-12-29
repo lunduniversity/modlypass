@@ -1,6 +1,6 @@
 % Ett ark per student: nyckeln på ena sidan, instruktionen på den andra. Vik med nyckeln inåt.
 % Programmet slips upprepar allt mellan \begin{document} och \end{document} för varje student och
-% fyller i @id@, @key@, @url@, @contact@ och @course@.
+% fyller i @id@, @key@, @url@, @contact@, @course@ och @until@.
 \documentclass[a4paper,12pt]{article}
 \usepackage[utf8]{inputenc}
 \usepackage[T1]{fontenc}
@@ -10,10 +10,15 @@
 \setlength{\parindent}{0pt}
 \setlength{\parskip}{6pt}
 \sloppy
+% Datum på svenska utan paketet babel, som inte finns överallt.
+\renewcommand{\today}{\number\day\space\ifcase\month\or januari\or februari\or mars\or april\or maj\or
+  juni\or juli\or augusti\or september\or oktober\or november\or december\fi\space\number\year}
 \begin{document}
 {\LARGE\bfseries Din nyckel till kursens språkmodell\par}
 \vspace{8mm}
 Id: \textbf{\large @id@}
+
+Utskriven \today. Nyckeln gäller till och med \textbf{@until@}.
 
 \vspace{8mm}
 {\Large\ttfamily\bfseries\detokenize{@key@}\par}

@@ -265,12 +265,13 @@ assistants, whose keys have other names, keep theirs.
 **Paper slips:** `slips` makes a LaTeX document from `keys.csv`, with one sheet for each student: the
 key and the rules on one side, how to set up OpenCode on the other. Fold it with the key inwards; the
 id is on the outside. The text is `slips/slip-sv.tex`, in Swedish: copy and change it as you like. The
-program needs no gateway and knows no names. Work in a folder that only you can read:
+program needs no gateway and knows no names. The last day is only
+printed: the keys work until `api-key revoke-students --yes`. Work in a folder that only you can read:
 
 ```
 mkdir -m 700 ~/slips
 deploy/keys.sh api-key new-students 25 > ~/slips/keys.csv && chmod 600 ~/slips/keys.csv
-scala run slips -- ~/slips/keys.csv slips/slip-sv.tex https://<public-host>/modlypass/v1 <your e-mail> <course page>
+scala run slips -- ~/slips/keys.csv slips/slip-sv.tex https://<public-host>/modlypass/v1 <your e-mail> <course page> <last day>
 cd ~/slips && pdflatex slips.tex      # print two-sided, on a printer that you control
 rm -r ~/slips                         # when the sheets are printed: every file there holds the keys
 ```
