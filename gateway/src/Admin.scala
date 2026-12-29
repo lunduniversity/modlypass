@@ -23,7 +23,7 @@ final class Admin(s: Gateway.Settings, hub: WorkerHub, startedAt: Instant, log: 
 
   /** Whether an admin key with this name still exists, so revoking the key ends its sessions. */
   private def adminExists(name: String): Boolean =
-    KeyStore.load(s.keysFile).toOption.exists(_.exists(e => e.kind == Keys.Kind.Admin && e.name == name))
+    KeyStore.load(s.keysFile).toOption.exists(_.exists(e => e.isActive && e.kind == Keys.Kind.Admin && e.name == name))
 
   /** The logged-in admin's name, if the request carries a valid session. */
   private def sessionUser(ex: Exchange): Option[String] =

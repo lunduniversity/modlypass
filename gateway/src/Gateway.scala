@@ -509,7 +509,9 @@ object Gateway {
               case Left(problem) =>
                 println(s"[gateway] key store problem: $problem")
                 Left(respond(ex, 503, """{"error":"the gateway cannot check keys right now"}"""))
-              case Right(None) => Left(respond(ex, 401, """{"error":"unknown or revoked API key"}"""))
+              case Right(None) =>
+                val problem = Keys.canonical(key).fold(typo => s"mistyped API key: $typo", _ => "unknown or revoked API key")
+                Left(respond(ex, 401, s"""{"error":${jsonString(problem)}}"""))
               case Right(Some(entry)) => Right(Some(entry.name))
 
   private def relay(ex: Exchange, s: Settings, hub: WorkerHub, limits: WorkerHub.Limits): Outcome =

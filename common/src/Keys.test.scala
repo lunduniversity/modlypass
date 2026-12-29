@@ -46,10 +46,10 @@ class KeysTest extends munit.FunSuite {
     assert(add(List(w), Entry(Kind.Api, "cosmos", h2, "t")).isRight)
   }
 
-  test("revoke removes only that kind and name") {
+  test("revoke marks only that kind and name") {
     val both = List(w, Entry(Kind.Api, "cosmos", h2, "t"))
-    assertEquals(revoke(both, Kind.Worker, "cosmos"), Right(List(both(1))))
-    assert(revoke(both, Kind.Worker, "nope").isLeft)
+    assertEquals(revoke(both, Kind.Worker, "cosmos", "later"), Right(List(w.copy(revoked = Some("later")), both(1))))
+    assert(revoke(both, Kind.Worker, "nope", "later").isLeft)
   }
 
   test("sameHash compares whole strings") {
@@ -73,5 +73,53 @@ class KeysTest extends munit.FunSuite {
     assertEquals(find(es, Kind.Api, h1), None)
     assertEquals(find(es, Kind.Api, h2), Some(a))
     assertEquals(find(Nil, Kind.Worker, h1), None)
+  }
+
+  test("a revoked key stays in the file, is not accepted, and is only a comment to an older gateway") {
+    val old = a.copy(revoked = Some("2027-01-20T12:00:00Z"))
+    val fresh = a.copy(hash = h1)
+    assertEquals(rotate(List(w, a), fresh.copy(created = "2027-01-20T12:00:00Z")).map(_(1)), Right(old))
+    assertEquals(parse(render(List(w, old, fresh))), Right(List(w, old, fresh)))
+    assert(formatLine(old).startsWith("#"))
+    assertEquals(find(List(old), Kind.Api, h2), None)
+    assert(rotate(List(w, old), fresh).isLeft, "a revoked name is not given a key by rotate")
+    assertEquals(add(List(old), fresh), Right(List(old, fresh)), "but by add")
+    assert(revoke(List(old), Kind.Api, "student01", "t").isLeft)
+  }
+
+  test("ids for students go on from the highest, and are never used again") {
+    assertEquals(nextStudentIds(Nil, 3), List("s001", "s002", "s003"))
+    def key(name: String, kind: Kind = Kind.Api) = Entry(kind, name, h1, "t")
+    val revoked = key("s007").copy(revoked = Some("t"))
+    assertEquals(nextStudentIds(List(key("s002"), revoked, key("bjorn"), key("s099", Kind.Worker)), 1), List("s008"))
+    assertEquals(nextStudentIds(List(key("s999")), 2), List("s1000", "s1001"))
+  }
+
+  private val shortKeys = (1 to 200).flatMap(i => shortKey(BigInt(i) * BigInt("123456789123456789123") % (BigInt(1) << 80)))
+
+  test("a short key: groups of four and a check, the same however it is typed") {
+    assert(shortKeys.size > 100)
+    for k <- shortKeys do
+      assert(k.matches("mpk_([0-9A-HJKMNP-TV-Z]{4}-){4}[0-9A-HJKMNP-TV-Z]"), k)
+      val plain = "mpk_" + k.drop(4).filterNot(_ == '-')
+      assertEquals(canonical(k), Right(plain))
+      assertEquals(canonical(plain), Right(plain))
+      assertEquals(canonical("mpk_" + k.drop(4).toLowerCase.replace('0', 'o').replace('1', 'l')), Right(plain))
+  }
+
+  test("every wrong character and every swap of neighbours in a short key is found") {
+    for k <- shortKeys.take(20) do
+      val typed = canonical(k).toOption.get.drop(4)
+      for i <- typed.indices; c <- "0123456789ABCDEFGHJKMNPQRSTVWXYZ" if c != typed(i) do
+        assert(canonical("mpk_" + typed.updated(i, c)).isLeft)
+      for i <- 1 until typed.length if typed(i) != typed(i - 1) do
+        assert(canonical("mpk_" + typed.updated(i, typed(i - 1)).updated(i - 1, typed(i))).isLeft)
+      assert(canonical("mpk_" + typed.init).left.exists(_.contains("17 characters")))
+  }
+
+  test("keys that are not short are left as they are") {
+    val long = "mpk_" + "aO-l_" * 8 + "xyz"
+    assertEquals(canonical(long), Right(long))
+    assertEquals(canonical("mpw_abc"), Right("mpw_abc"))
   }
 }

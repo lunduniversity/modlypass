@@ -12,16 +12,33 @@ object KeyStore {
 
   private val random = java.security.SecureRandom()
 
-  /** A new key: the kind's prefix and 32 random bytes as URL-safe base64. */
-  def newKey(kind: Kind): String =
-    val bytes = new Array[Byte](32)
+  private def randomBytes(n: Int): Array[Byte] =
+    val bytes = new Array[Byte](n)
     random.nextBytes(bytes)
-    kind.prefix + java.util.Base64.getUrlEncoder.withoutPadding.encodeToString(bytes)
+    bytes
+
+  /** A new key: for the API a short one that can be typed from paper, for the other kinds the
+    * prefix and 32 random bytes as URL-safe base64.
+    */
+  def newKey(kind: Kind): String = kind match
+    case Kind.Api =>
+      Iterator.continually(Keys.shortKey(BigInt(1, randomBytes(Keys.ShortKeyBits / 8)))).flatten.next()
+    case _ => kind.prefix + java.util.Base64.getUrlEncoder.withoutPadding.encodeToString(randomBytes(32))
 
   def sha256Hex(key: String): Keys.HashHex =
     java.security.MessageDigest.getInstance("SHA-256")
       .digest(key.getBytes(java.nio.charset.StandardCharsets.UTF_8))
       .map(b => f"${b & 0xff}%02x").mkString
+
+  /** The hash that is stored for a key, the same however a short key is typed. Left: a typing error. */
+  def hashOf(key: String): Either[String, Keys.HashHex] = Keys.canonical(key).map(sha256Hex)
+
+  private def now(): String = java.time.Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString
+
+  /** A new key and its entry for the store. */
+  private def make(kind: Kind, name: Keys.Name): Either[String, (key: String, entry: Entry)] =
+    val key = newKey(kind)
+    hashOf(key).map(hash => (key = key, entry = Entry(kind, name, hash, now())))
 
   private val ownerOnly = PosixFilePermissions.fromString("rw-------")
 
@@ -74,17 +91,42 @@ object KeyStore {
     for
       n <- Keys.checkName(name)
       entries <- load(file)
-      key = newKey(kind)
-      created = java.time.Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString
-      updated <- Keys.add(entries, Entry(kind, n, sha256Hex(key), created))
+      made <- make(kind, n)
+      updated <- Keys.add(entries, made.entry)
       _ <- save(file, updated)
-    yield key
+    yield made.key
+  }
+
+  /** A new key for a name that has one. The old key stops working, and its hash is kept as revoked. */
+  def rotate(file: Path, kind: Kind, name: String): Either[String, String] = exclusively(file) {
+    for
+      entries <- load(file)
+      made <- make(kind, name)
+      updated <- Keys.rotate(entries, made.entry)
+      _ <- save(file, updated)
+    yield made.key
+  }
+
+  /** API keys for n new students, with the next free ids. All are saved, or none. */
+  def createStudents(file: Path, n: Int): Either[String, List[(id: Keys.Name, key: String)]] = exclusively(file) {
+    for
+      entries <- load(file)
+      (updated, students) <- Keys.nextStudentIds(entries, n)
+        .foldLeft[Either[String, (List[Entry], List[(id: Keys.Name, key: String)])]](Right((entries, Nil))) { (acc, id) =>
+          for
+            (es, done) <- acc
+            made <- make(Kind.Api, id)
+            more <- Keys.add(es, made.entry)
+          yield (more, done :+ (id = id, key = made.key))
+        }
+      _ <- save(file, updated)
+    yield students
   }
 
   def revoke(file: Path, kind: Kind, name: String): Either[String, Unit] = exclusively(file) {
     for
       entries <- load(file)
-      updated <- Keys.revoke(entries, kind, name)
+      updated <- Keys.revoke(entries, kind, name, now())
       _ <- save(file, updated)
     yield ()
   }
@@ -95,13 +137,13 @@ object KeyStore {
   def revokeAll(file: Path, kind: Kind): Either[String, (revoked: Int, copy: Path)] = exclusively(file) {
     for
       entries <- load(file)
-      (gone, kept) = entries.partition(_.kind == kind)
-      _ <- Either.cond(gone.nonEmpty, (), s"no ${kind.label} keys in $file")
+      nbrOfActive = entries.count(e => e.isActive && e.kind == kind)
+      _ <- Either.cond(nbrOfActive > 0, (), s"no active ${kind.label} keys in $file")
       stamp = java.time.Instant.now().toString.filter(c => c.isLetterOrDigit)
       copy = file.resolveSibling(s"${file.getFileName}.before-revoke-all-$stamp")
       _ <- save(copy, entries)
-      _ <- save(file, kept)
-    yield (revoked = gone.size, copy = copy)
+      _ <- save(file, Keys.revokeAll(entries, kind, now()))
+    yield (revoked = nbrOfActive, copy = copy)
   }
 
   /** The entry a presented key belongs to, if it is a valid key of this kind. Reads the file
@@ -109,12 +151,14 @@ object KeyStore {
     */
   def check(file: Path, kind: Kind, presented: String): Either[String, Option[Entry]] =
     if !Keys.kindOf(presented).contains(kind) then Right(None)
-    else load(file).map(entries => Keys.find(entries, kind, sha256Hex(presented)))
+    else load(file).map(entries => hashOf(presented).toOption.flatMap(hash => Keys.find(entries, kind, hash)))
 
   // ---------- admin command ----------
 
   enum Admin {
     case New(kind: Kind, name: String)
+    case NewStudents(n: Int)
+    case Rotate(kind: Kind, name: String)
     case ListKeys(kind: Kind)
     case Revoke(kind: Kind, name: String)
     case RevokeAll(kind: Kind, sure: Boolean)
@@ -124,9 +168,13 @@ object KeyStore {
     """usage: scala run gateway -- worker-key new NAME | worker-key list | worker-key revoke NAME [--keys FILE]
       |       api-key new NAME | api-key list | api-key revoke NAME [--keys FILE]   (one per student)
       |       admin-key new NAME | admin-key list | admin-key revoke NAME [--keys FILE]   (the admin page login)
+      |       api-key new-students N   makes N keys with the next free ids (s001, s002, ...) and prints id,key as CSV
+      |       any kind: rotate NAME makes a new key for NAME, and its old key stops working
       |       any kind: revoke-all shows how many keys it would revoke; revoke-all --yes revokes them,
       |       and leaves the other kinds and a copy of the old store
       |       default FILE ~/.config/modlypass/keys""".stripMargin
+
+  val MaxStudentsAtOnce = 500
 
   private val kindWords: Map[String, Kind] =
     Map("worker-key" -> Kind.Worker, "api-key" -> Kind.Api, "admin-key" -> Kind.Admin)
@@ -139,6 +187,10 @@ object KeyStore {
         case r => (r, defaultFile)
       val admin = rest match
         case Seq("new", name) => Right(Admin.New(kind, name))
+        case Seq("new-students", n) if kind == Kind.Api =>
+          n.toIntOption.filter(i => i >= 1 && i <= MaxStudentsAtOnce).map(Admin.NewStudents(_))
+            .toRight(s"new-students takes a number from 1 to $MaxStudentsAtOnce; got '$n'")
+        case Seq("rotate", name) => Right(Admin.Rotate(kind, name))
         case Seq("list") => Right(Admin.ListKeys(kind))
         case Seq("revoke", name) => Right(Admin.Revoke(kind, name))
         case Seq("revoke-all") => Right(Admin.RevokeAll(kind, sure = false))
@@ -154,17 +206,29 @@ object KeyStore {
         create(file, kind, name).map(key => List(
           s"new ${kind.label} key '$name' (shown only now; store it where only you can read it):",
           key))
+      case Admin.NewStudents(n) =>
+        createStudents(file, n).map(made => "id,key" :: made.map(s => s"${s.id},${s.key}"))
+      case Admin.Rotate(kind, name) =>
+        rotate(file, kind, name).map(key => List(
+          s"new ${kind.label} key '$name', and the old one is revoked (shown only now; store it where only you can read it):",
+          key))
       case Admin.ListKeys(kind) =>
         load(file).map { es =>
           val mine = es.filter(_.kind == kind)
           if mine.isEmpty then List(s"no ${kind.label} keys in $file")
-          else mine.map(e => s"${e.name}\tcreated ${e.created}")
+          else mine.map(_.name).distinct.map { name =>
+            val (active, revoked) = mine.filter(_.name == name).partition(_.isActive)
+            val state = active.headOption.map(e => s"created ${e.created}")
+              .getOrElse(s"revoked ${revoked.last.revoked.getOrElse("")}")
+            val older = revoked.size - (if active.isEmpty then 1 else 0)
+            s"$name\t$state" + (if older > 0 then s"\tolder keys: $older" else "")
+          }
         }
       case Admin.Revoke(kind, name) =>
         revoke(file, kind, name).map(_ => List(s"revoked ${kind.label} key '$name'"))
       case Admin.RevokeAll(kind, false) =>
         load(file).map(es => List(
-          s"${es.count(_.kind == kind)} ${kind.label} key(s) in $file would be revoked; nothing is changed. To do it, add --yes"))
+          s"${es.count(e => e.isActive && e.kind == kind)} ${kind.label} key(s) in $file would be revoked; nothing is changed. To do it, add --yes"))
       case Admin.RevokeAll(kind, true) =>
         revokeAll(file, kind).map(r => List(
           s"revoked ${r.revoked} ${kind.label} key(s); requests already running or queued finish",

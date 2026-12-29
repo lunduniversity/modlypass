@@ -18,9 +18,18 @@ object Keys {
   /** SHA-256 of the key as 64 lowercase hexadecimal digits. */
   type HashHex = String
 
-  case class Entry(kind: Kind, name: Name, hash: HashHex, created: String)
+  /** One key that has been made. A name keeps all its keys, but at most one of them is active: the
+    * others are revoked, and stay here only to tell which keys the name has had.
+    */
+  case class Entry(kind: Kind, name: Name, hash: HashHex, created: String, revoked: Option[String] = None):
+    def isActive: Boolean = revoked.isEmpty
 
   val Header = "# modlypass key store: kind, name, SHA-256 of the key, created; tab-separated. Hashes only, never keys."
+
+  /** A revoked key is written as a comment with the time last. So a gateway from before this was
+    * added can still read the file, and skips the key instead of accepting it.
+    */
+  private val RevokedMark = "#revoked\t"
 
   def kindOf(key: String): Option[Kind] = Kind.values.find(k => key.startsWith(k.prefix))
 
@@ -33,9 +42,19 @@ object Keys {
     if NamePattern.matches(name) then Right(name)
     else Left(s"a key name is 1 to 40 of a-z, 0-9, '.', '_', '-', starting with a letter or digit; got '$name'")
 
-  def formatLine(e: Entry): String = s"${e.kind.label}\t${e.name}\t${e.hash}\t${e.created}"
+  def formatLine(e: Entry): String =
+    val fields = s"${e.kind.label}\t${e.name}\t${e.hash}\t${e.created}"
+    e.revoked.fold(fields)(at => s"$RevokedMark$fields\t$at")
 
   def parseLine(line: String, lineNo: Int): Either[String, Entry] =
+    if line.startsWith(RevokedMark) then
+      val fields = line.stripPrefix(RevokedMark)
+      val lastTab = fields.lastIndexOf('\t')
+      if lastTab < 0 then Left(s"line $lineNo: a revoked key without a time")
+      else parseActive(fields.take(lastTab), lineNo).map(_.copy(revoked = Some(fields.drop(lastTab + 1))))
+    else parseActive(line, lineNo)
+
+  private def parseActive(line: String, lineNo: Int): Either[String, Entry] =
     line.split("\t", -1).toList match
       case List(label, name, hash, created) =>
         for
@@ -45,26 +64,48 @@ object Keys {
         yield Entry(kind, n, h, created)
       case fields => Left(s"line $lineNo: expected 4 tab-separated fields, got ${fields.size}")
 
-  /** Blank lines and lines starting with # are skipped. Duplicates are an error. */
+  /** Blank lines and comments are skipped. Two active keys with the same name are an error. */
   def parse(text: String): Either[String, List[Entry]] =
     val numbered = text.linesIterator.toList.zipWithIndex.map((l, i) => (l.trim, i + 1))
-    val parsed = numbered.collect { case (l, n) if l.nonEmpty && !l.startsWith("#") => parseLine(l, n) }
+    val parsed = numbered.collect { case (l, n) if l.startsWith(RevokedMark) || (l.nonEmpty && !l.startsWith("#")) => parseLine(l, n) }
     parsed.collectFirst { case Left(m) => m } match
       case Some(m) => Left(m)
       case None =>
         val entries = parsed.collect { case Right(e) => e }
-        val dup = entries.groupBy(e => (e.kind, e.name)).collectFirst { case ((k, n), es) if es.size > 1 => s"${k.label} key '$n' appears ${es.size} times" }
+        val dup = entries.filter(_.isActive).groupBy(e => (e.kind, e.name)).collectFirst { case ((k, n), es) if es.size > 1 => s"${k.label} key '$n' appears ${es.size} times" }
         dup.toLeft(entries)
 
   def render(entries: List[Entry]): String = (Header :: entries.map(formatLine)).mkString("", "\n", "\n")
 
+  private def hasActive(entries: List[Entry], kind: Kind, name: Name): Boolean =
+    entries.exists(e => e.isActive && e.kind == kind && e.name == name)
+
   def add(entries: List[Entry], e: Entry): Either[String, List[Entry]] =
-    if entries.exists(x => x.kind == e.kind && x.name == e.name) then Left(s"a ${e.kind.label} key named '${e.name}' already exists")
+    if hasActive(entries, e.kind, e.name) then Left(s"a ${e.kind.label} key named '${e.name}' already exists")
     else Right(entries :+ e)
 
-  def revoke(entries: List[Entry], kind: Kind, name: Name): Either[String, List[Entry]] =
-    val (gone, kept) = entries.partition(e => e.kind == kind && e.name == name)
-    if gone.isEmpty then Left(s"no ${kind.label} key named '$name'") else Right(kept)
+  def revoke(entries: List[Entry], kind: Kind, name: Name, at: String): Either[String, List[Entry]] =
+    if !hasActive(entries, kind, name) then Left(s"no active ${kind.label} key named '$name'")
+    else Right(entries.map(e => if e.isActive && e.kind == kind && e.name == name then e.copy(revoked = Some(at)) else e))
+
+  def revokeAll(entries: List[Entry], kind: Kind, at: String): List[Entry] =
+    entries.map(e => if e.isActive && e.kind == kind then e.copy(revoked = Some(at)) else e)
+
+  /** A new key for a name that has one; the old key stops working. A name whose key is revoked is
+    * refused, since that may have been done on purpose: it gets a key again only with `add`.
+    */
+  def rotate(entries: List[Entry], e: Entry): Either[String, List[Entry]] =
+    revoke(entries, e.kind, e.name, e.created).flatMap(add(_, e))
+
+  private val StudentId = "s([0-9]{1,6})".r
+
+  /** The next ids for students: s001, s002 and so on. A number is never used again, also when its
+    * key is revoked, so an id in a list or in the usage log always means the same student.
+    */
+  def nextStudentIds(entries: List[Entry], n: Int): List[Name] =
+    val used = entries.filter(_.kind == Kind.Api).map(_.name).collect { case StudentId(nr) => nr.toInt }
+    val last = used.maxOption.getOrElse(0)
+    List.tabulate(n)(i => f"s${last + 1 + i}%03d")
 
   /** A key file may be read and written by its owner only, as with ssh keys. `perms` is the
     * nine-character form such as "rw-------".
@@ -76,9 +117,42 @@ object Keys {
   def sameHash(a: HashHex, b: HashHex): Boolean =
     a.length == b.length && a.indices.foldLeft(0)((acc, i) => acc | (a(i) ^ b(i))) == 0
 
-  /** The entry of this kind whose hash matches. Every entry of the kind is compared. */
+  /** The active entry of this kind whose hash matches. Every such entry is compared. */
   def find(entries: List[Entry], kind: Kind, hash: HashHex): Option[Entry] =
-    entries.filter(_.kind == kind).foldLeft(Option.empty[Entry]) { (found, e) =>
+    entries.filter(e => e.isActive && e.kind == kind).foldLeft(Option.empty[Entry]) { (found, e) =>
       if sameHash(e.hash, hash) && found.isEmpty then Some(e) else found
     }
+
+  // ---------- short API keys, to be typed from paper ----------
+
+  /** Crockford's base32: digits and capitals without I, L, O and U, which are easy to misread. */
+  private val Digits = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+  private val NbrOfDigits = 16
+  /** How many random bits a short key has: enough also if the hashes leak. */
+  val ShortKeyBits = 80
+
+  /** Finds every single wrong character, and every swap of two neighbours. */
+  private def checkOf(digits: String): Int = digits.foldLeft(0)((acc, c) => (acc * 32 + Digits.indexOf(c)) % 37)
+
+  /** A key with 16 digits in groups of four and last a check, `mpk_7K3D-9QXA-...`. None if the
+    * check has no character of its own (5 of 37 numbers): then take another random number.
+    */
+  def shortKey(random: BigInt): Option[String] =
+    val digits = List.tabulate(NbrOfDigits)(i => Digits((random >> (5 * (NbrOfDigits - 1 - i)) & 31).toInt)).mkString
+    Digits.lift(checkOf(digits)).map(check => Kind.Api.prefix + digits.grouped(4).mkString("-") + s"-$check")
+
+  /** A key as it is hashed. A short key may be typed with small letters, with or without dashes,
+    * and with O for 0 and I or L for 1. All other keys are left as they are. Left: a short key with
+    * a typing error.
+    */
+  def canonical(key: String): Either[String, String] =
+    val typed = key.stripPrefix(Kind.Api.prefix).filterNot(_ == '-').map(_.toUpper).map {
+      case 'O' => '0'
+      case 'I' | 'L' => '1'
+      case c => c
+    }
+    if !key.startsWith(Kind.Api.prefix) || typed.length > NbrOfDigits + 4 then Right(key)
+    else if typed.length != NbrOfDigits + 1 then Left(s"it should have ${NbrOfDigits + 1} characters after ${Kind.Api.prefix}, not counting the dashes")
+    else if !typed.forall(Digits.contains(_)) || Digits.indexOf(typed.last) != checkOf(typed.init) then Left("it has a wrong character")
+    else Right(Kind.Api.prefix + typed)
 }

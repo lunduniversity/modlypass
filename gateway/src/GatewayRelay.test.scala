@@ -79,6 +79,9 @@ class GatewayRelayTest extends munit.FunSuite {
       assertEquals(post(https, fwd, "Authorization" -> s"Bearer $key").statusCode(), 200)
       assertEquals(post(https, fwd).statusCode(), 401)
       assertEquals(post(https, fwd, "Authorization" -> "Bearer mpk_wrong").statusCode(), 401)
+      assert(post(https, fwd, "Authorization" -> s"Bearer ${key.dropRight(1)}").body().contains("mistyped API key"))
+      val typed = "mpk_" + key.drop(4).toLowerCase.filterNot(_ == '-')
+      assertNotEquals(post(https, fwd, "Authorization" -> s"Bearer $typed").statusCode(), 401)
       assertEquals(post(https, fwd, "Authorization" -> s"Bearer $workerKey").statusCode(), 401)
       assertEquals(post(fwd, "Authorization" -> s"Bearer $key").statusCode(), 403) // not HTTPS
       KeyStore.revoke(keys, Keys.Kind.Api, "student01")

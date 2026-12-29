@@ -376,6 +376,7 @@ Open questions we investigate with measurements before anything is decided. We a
 * Issue: workerOutsideHpc relatesTo Issue: smarterModel
 
 * Issue: keyHandout has
+  * Comment: Decided and built 2026-12-29: ids for students are numbers that only grow, s001, s002 and so on (the command new-students), and are never used again. The gateway knows an id and the hashes of all its keys, of which at most one is active. The teacher alone knows which student has which id, in a list outside the gateway. The command rotate gives an id a new key and revokes the old one. Of the ideas below, keyBatch is built, but as CSV and without printing, and shorterStudentKeys is built, with the check done by the gateway. Not built: printed slips.
   * Spec: Investigate how API keys reach the students. Current plan: printed slips handed to each student in a lecture, keys named by slip number (s01, s02, ...) rather than by student; any list of who got which slip is kept by the teacher on paper only, never in a repo or a file, and deleted after the course. Extra slips for students who miss the lecture; keys never handed out are revoked.
   * Why: No digital copy of a key in mail or a learning platform, and the usage log names only slip numbers.
   * Comment: A paper list of names and slip numbers is still personal data under GDPR (a structured manual filing system), so keep it minimal, inform the students, and delete it after the course.
@@ -385,7 +386,7 @@ Open questions we investigate with measurements before anything is decided. We a
   * Idea: keyBatch has
     * Spec: The key tool creates N API keys named s01..sN in one run and writes them to a file for printing; print on a printer the teacher controls, then delete the file.
   * Idea: shorterStudentKeys has
-    * Spec: Student API keys of 80 random bits written as 16 characters in Crockford base32 (digits and capitals without I, L, O, U; case-insensitive; O read as 0, I and L as 1), printed in four groups of four, for example mpk_7K3D-9QXA-M2FH-4RTW. The slip shows only the 16 characters; the client setup adds the mpk_ prefix and removes dashes and spaces. Plus a Crockford check character (modulo 37) at the end, so the client setup detects a mistyped key before any request: it catches every single-character error and every swap of two adjacent characters, but does not say where the error is, and adds no security (anyone can compute it). Worker and admin keys keep the current format.
+    * Spec: Student API keys of 80 random bits written as 16 characters in Crockford base32 (digits and capitals without I, L, O, U; case-insensitive; O read as 0, I and L as 1), printed in four groups of four, for example `mpk_7K3D-9QXA-...`. The slip shows only the 16 characters; the client setup adds the mpk_ prefix and removes dashes and spaces. Plus a Crockford check character (modulo 37) at the end, so the client setup detects a mistyped key before any request: it catches every single-character error and every swap of two adjacent characters, but does not say where the error is, and adds no security (anyone can compute it). Worker and admin keys keep the current format.
     * Why: About a third of today's 43 characters to type, with no mixed case and no look-alike characters. 80 bits is enough even if the stored hashes leak (offline guessing at billions per second would take far longer than the course), and online guessing is stopped by Feature: failBan. Keys live only for the course and are revoked afterwards. With the check character, typos never reach the gateway, so they do not count towards Feature: failBan when many students behind one address type their slips at once.
 
 * Issue: keyHandout relatesTo Feature: apiKeys
@@ -784,7 +785,7 @@ Open questions we investigate with measurements before anything is decided. We a
   * Comment: Optional for iteration 3, after consideration (2026-12-01): a small change (drop the loopback exemption in Access.checkApiOrigin), but not a big risk while the gateway host has a single user and its other services are sandboxed. It matters once perKeyConcurrency and fairQueue exist, since a keyless route would bypass them. Cost: local clients and the SSH-tunnel route need a key file too.
 
 * Feature: adminKeyCommand has
-  * Spec: An admin command creates, lists and revokes keys, one per user.
+  * Spec: An admin command creates, lists, rotates and revokes keys, one active key per user. A revoked key stays in the store, marked with the time it was revoked.
   * Spec: One command revokes all keys of one kind (revoke-all), so that every student key can be stopped at once in an emergency while the workers and the admin page keep working. Without --yes it only tells how many keys it would revoke. The store as it was is kept in a copy, to undo a mistake.
   * Comment: revoke-all built 2026-12-26. The gateway reads the store at each request, so no restart is needed; requests already running or queued finish. The commands that change the store lock it, so a key made at the same moment is not lost and cannot bring revoked keys back.
 

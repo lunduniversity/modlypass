@@ -242,9 +242,22 @@ partition with idle nodes. `worker/show-queue.sh` lists your jobs and, for waiti
 Slurm expects to start them. `worker/submit.sh` remembers the job id, so `worker/log.sh` follows
 that job's log and `worker/stop.sh` stops it cleanly (both also take a job id).
 
-**API keys for users:** `scala run gateway -- api-key new <name>` (one per student), `api-key
-list`, `api-key revoke <name>`; when the gateway runs as a service, `deploy/keys.sh api-key new
-<name>` etc. instead (it works on the service's key store). With the gateway behind a reverse proxy (`TRUSTED_PROXY` set to
+**API keys for users:** `scala run gateway -- api-key new <name>`, `api-key list`, `api-key
+rotate <name>` (a new key under the same name; the old one stops working at once), `api-key revoke
+<name>`; when the gateway runs as a service, `deploy/keys.sh api-key new <name>` etc. instead (it
+works on the service's key store). A key is `mpk_` and 17 characters in groups, `mpk_7K3D-9QXA-...`: it can be typed
+from paper, with or without dashes and in small letters, and the last character is a check, so a
+typing error gets an answer that says so.
+
+**Keys for a class:** `api-key new-students 25` makes 25 keys with the next free ids, `s001`,
+`s002` and so on, and prints them as CSV (`id,key`). Save them where only you can read them:
+`(umask 077; deploy/keys.sh api-key new-students 25 > keys.csv)`. The gateway knows only the ids
+and the hashes of the keys. Which student has which id is known only to the teacher, in a list
+that is kept outside the gateway and never in a repository. An id is never used again, and the
+store keeps the hashes of its revoked keys. To replace a lost or leaked key, use `rotate`: the
+student keeps the id, so the teacher's list of ids and the usage per id stay the same.
+
+**Using a key:** With the gateway behind a reverse proxy (`TRUSTED_PROXY` set to
 its address, the proxy sending `X-Forwarded-For` and `X-Forwarded-Proto`), a user sets
 `https://<public-host>/modlypass/v1` as the OpenAI base URL and the key as the API key (in
 OpenCode `options.apiKey`, in Pi the provider's `apiKey`). Better than pasting the key into the
@@ -304,7 +317,7 @@ login, no password, no sudo), sandboxed: no access to `/home`, a read-only syste
 |---|---|
 | `deploy/setup-service.sh` | one-time, idempotent: JDK 25 package, user `srv`, state directory; copies `settings.conf`, the key store and the log from `~/.config/modlypass/` and `~/.local/state/modlypass/` |
 | `deploy/deploy.sh` | builds one jar, installs it to `/srv/modlypass` (root-owned), installs `modlypass.service`, restarts |
-| `deploy/keys.sh` | key admin against the service's store: `deploy/keys.sh api-key new NAME`, `list`, `revoke NAME`, `revoke-all` (asks for `--yes`) |
+| `deploy/keys.sh` | key admin against the service's store: `deploy/keys.sh api-key new NAME`, `list`, `rotate NAME`, `revoke NAME`, `revoke-all` (asks for `--yes`), `api-key new-students N` (CSV) |
 
 The service uses `/var/lib/modlypass` as its home directory, so its files are
 `/var/lib/modlypass/.config/modlypass/{settings.conf,keys}` and

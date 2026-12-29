@@ -105,7 +105,48 @@ class KeyStoreTest extends munit.FunSuite {
       revokeAll(f, Kind.Api); t.join()
       val es = load(f).toOption.get
       if !es.exists(_.name == "w") then lost += 1
-      if es.exists(_.kind == Kind.Api) then back += 1
+      if es.exists(e => e.isActive && e.kind == Kind.Api) then back += 1
     assertEquals((lost, back), (0, 0))
+  }
+
+  test("keys for students: as CSV, all work, and only the hashes are stored") {
+    val f = tempStore()
+    val out = runAdmin(Admin.NewStudents(3), f).toOption.get
+    assertEquals(out.map(_.takeWhile(_ != ',')), List("id", "s001", "s002", "s003"))
+    val keys = out.tail.map(_.dropWhile(_ != ',').drop(1))
+    for (k, id) <- keys.zip(List("s001", "s002", "s003")) do
+      assertEquals(check(f, Kind.Api, k).map(_.map(_.name)), Right(Some(id)))
+      assertEquals(check(f, Kind.Api, "mpk_" + k.drop(4).toLowerCase.filterNot(_ == '-')).map(_.map(_.name)), Right(Some(id)))
+      assert(!Files.readString(f).contains(k.drop(4)))
+    revoke(f, Kind.Api, "s003")
+    assertEquals(runAdmin(Admin.NewStudents(1), f).toOption.get.last.take(4), "s004")
+  }
+
+  test("rotate: the new key works and not the old one, under the same id") {
+    val f = tempStore()
+    val first = create(f, Kind.Api, "s001").toOption.get
+    val second = rotate(f, Kind.Api, "s001").toOption.get
+    assertEquals(check(f, Kind.Api, first), Right(None))
+    assertEquals(check(f, Kind.Api, second).map(_.map(_.name)), Right(Some("s001")))
+    assertEquals(load(f).map(_.map(_.isActive)), Right(List(false, true)))
+    assert(runAdmin(Admin.ListKeys(Kind.Api), f).toOption.get.head.endsWith("older keys: 1"))
+    revoke(f, Kind.Api, "s001")
+    assert(rotate(f, Kind.Api, "s001").isLeft)
+    assert(rotate(f, Kind.Api, "s002").isLeft)
+  }
+
+  test("a long API key from before still works") {
+    val f = tempStore()
+    val old = "mpk_" + "aO-l_" * 8 + "xyz"
+    save(f, List(Keys.Entry(Kind.Api, "s01", sha256Hex(old), "t")))
+    assertEquals(check(f, Kind.Api, old).map(_.map(_.name)), Right(Some("s01")))
+  }
+
+  test("arguments for students and rotation") {
+    def admin(args: String*) = parseAdmin(args).flatMap(_.toOption).map(_.admin)
+    assertEquals(admin("api-key", "new-students", "25"), Some(Admin.NewStudents(25)))
+    assertEquals(admin("api-key", "rotate", "s001"), Some(Admin.Rotate(Kind.Api, "s001")))
+    for bad <- List("0", "501", "x") do assertEquals(admin("api-key", "new-students", bad), None)
+    assertEquals(admin("worker-key", "new-students", "2"), None)
   }
 }
