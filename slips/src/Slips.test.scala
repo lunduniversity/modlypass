@@ -10,7 +10,8 @@ class SlipsTest extends munit.FunSuite {
   private val csv = ("id,key" :: students.map(s => s"${s.id},${s.key}")).mkString("", "\n", "\n")
 
   private val contact = "teacher_1@host.example"
-  private val text = "% from \\begin{document} to \\end{document}\n\\documentclass{article}\n\\begin{document}\n@id@ @key@ @url@ @contact@ 5$ \\x\n\\end{document}\n"
+  private val course = "https://course.example/~kim/krav_1/"
+  private val text = "% from \\begin{document} to \\end{document}\n\\documentclass{article}\n\\begin{document}\n@id@ @key@ @url@ @contact@ @course@ 5$ \\x\n\\end{document}\n"
   private def count(s: String, part: String) = s.sliding(part.length).count(_ == part)
 
   test("the rows of keys.csv, also with Windows line ends") {
@@ -39,21 +40,23 @@ class SlipsTest extends munit.FunSuite {
     assert(Slips.parseTemplate(text).isRight)
     assertEquals(Slips.parseTemplate(text.replace("@key@", "")), Left("@key@ is missing"))
     assert(Slips.parseTemplate(text.replace("@id@", "@id@ @name@")).left.exists(_.contains("@name@")))
-    assert(Slips.parseTemplate("@id@ @key@ @url@ @contact@").left.exists(_.contains("LaTeX")))
+    assert(Slips.parseTemplate("@id@ @key@ @url@ @contact@ @course@").left.exists(_.contains("LaTeX")))
   }
 
   test("only an https address, and an e-mail address, with nothing that LaTeX could run") {
     assert(Slips.checkUrl(url).isRight)
-    for bad <- List("http://host.example/modlypass/v1", "https://<public-host>/modlypass/v1", "https://h/\\x", "") do
+    for bad <- List("http://host.example/modlypass/v1", "https://<public-host>/modlypass/v1", "https://h/\\v1", course, "") do
       assert(Slips.checkUrl(bad).isLeft, bad)
+    for good <- List(course, "https://course.example") do assert(Slips.checkCourse(good).isRight, good)
+    for bad <- List("course.example", "https://c.example/\\x", "https://c.example/{a}", "") do assert(Slips.checkCourse(bad).isLeft, bad)
     assert(Slips.checkContact(contact).isRight)
     for bad <- List("teacher", "a@b", "a@b.se\\x", "a b@c.se", "") do assert(Slips.checkContact(bad).isLeft, bad)
   }
 
   test("each student gets one sheet, with their own key only") {
     val template = Slips.parseTemplate(text).toOption.get
-    val tex = Slips.document(template, url, contact, students)
-    for s <- students do assertEquals(count(tex, s"${s.id} ${s.key} $url $contact 5$$ \\x"), 1)
+    val tex = Slips.document(template, url, contact, course, students)
+    for s <- students do assertEquals(count(tex, s"${s.id} ${s.key} $url $contact $course 5$$ \\x"), 1)
     assertEquals(count(tex, "mpk_"), 9)
     assertEquals(count(tex, "\\clearpage"), 8)
     assertEquals(count(tex, "\n\\begin{document}"), 1)
@@ -65,7 +68,7 @@ class SlipsTest extends munit.FunSuite {
     val file = Files.writeString(dir.resolve("keys.csv"), csv)
     def chmod(perms: String) = Files.setPosixFilePermissions(file, PosixFilePermissions.fromString(perms))
     val template = Files.writeString(dir.resolve("text.tex"), text)
-    val args = Seq(file.toString, template.toString, url, contact)
+    val args = Seq(file.toString, template.toString, url, contact, course)
     chmod("rw-r--r--")
     assert(SlipFiles.run(args).left.exists(_.contains("chmod 600")))
     chmod("rw-------")

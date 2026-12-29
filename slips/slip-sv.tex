@@ -1,6 +1,6 @@
 % Ett ark per student: nyckeln på ena sidan, instruktionen på den andra. Vik med nyckeln inåt.
 % Programmet slips upprepar allt mellan \begin{document} och \end{document} för varje student och
-% fyller i @id@, @key@, @url@ och @contact@.
+% fyller i @id@, @key@, @url@, @contact@ och @course@.
 \documentclass[a4paper,12pt]{article}
 \usepackage[utf8]{inputenc}
 \usepackage[T1]{fontenc}
@@ -36,6 +36,9 @@ i den: det som liknar dem är siffrorna 1 och 0, eller V.
 {\LARGE\bfseries Kom igång med OpenCode\hfill @id@\par}
 \vspace{4mm}
 Din nyckel står på insidan. Visa den inte för andra.
+
+Kursens hemsida: \texttt{\detokenize{@course@}}\\
+Om modlypass: \texttt{https://github.com/lunduniversity/modlypass}
 
 \textbf{1. Installera OpenCode} enligt \texttt{https://opencode.ai/docs}
 

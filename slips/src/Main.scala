@@ -12,11 +12,12 @@ import java.nio.file.attribute.PosixFilePermissions
 object SlipFiles {
 
   val usage: String =
-    """usage: scala run slips -- KEYS.csv TEXT.tex URL CONTACT
+    """usage: scala run slips -- KEYS.csv TEXT.tex URL CONTACT COURSE
       |  KEYS.csv  what `api-key new-students N` printed (id,key), readable only by you
-      |  TEXT.tex  what a student gets, with @id@, @key@, @url@ and @contact@: slips/slip-sv.tex or your own
+      |  TEXT.tex  what a student gets, with @id@, @key@, @url@, @contact@ and @course@: slips/slip-sv.tex or your own
       |  URL       the address for the students' coding agents: https://<public-host>/modlypass/v1
       |  CONTACT   the e-mail address for a student who has lost a key
+      |  COURSE    the address of the course's web page
       |Writes slips.tex beside KEYS.csv, one sheet for each student. Make a PDF of it with pdflatex.""".stripMargin
 
   private def read(file: Path): Either[String, String] =
@@ -41,18 +42,19 @@ object SlipFiles {
 
   def run(args: Seq[String]): Either[String, List[String]] =
     args match
-      case Seq(keys, text, url, contact) =>
+      case Seq(keys, text, url, contact, course) =>
         val (keysFile, textFile) = (Path.of(keys).toAbsolutePath, Path.of(text))
         val out = keysFile.resolveSibling("slips.tex")
         for
           address <- Slips.checkUrl(url)
           mail <- Slips.checkContact(contact)
+          page <- Slips.checkCourse(course)
           _ <- checkPrivate(keysFile)
           csv <- read(keysFile)
           students <- Slips.parseCsv(csv).left.map(m => s"$keysFile: $m")
           raw <- read(textFile)
           template <- Slips.parseTemplate(raw).left.map(m => s"$textFile: $m")
-          _ <- writePrivate(out, Slips.document(template, address, mail, students))
+          _ <- writePrivate(out, Slips.document(template, address, mail, page, students))
         yield List(
           s"${students.size} sheet(s), ${students.head.id} to ${students.last.id}: $out",
           s"Next: cd ${out.getParent} && (umask 077; pdflatex slips.tex)",

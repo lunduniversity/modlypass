@@ -270,7 +270,7 @@ program needs no gateway and knows no names. Work in a folder that only you can 
 ```
 mkdir -m 700 ~/slips
 deploy/keys.sh api-key new-students 25 > ~/slips/keys.csv && chmod 600 ~/slips/keys.csv
-scala run slips -- ~/slips/keys.csv slips/slip-sv.tex https://<public-host>/modlypass/v1 <your e-mail>
+scala run slips -- ~/slips/keys.csv slips/slip-sv.tex https://<public-host>/modlypass/v1 <your e-mail> <course page>
 cd ~/slips && pdflatex slips.tex      # print two-sided, on a printer that you control
 rm -r ~/slips                         # when the sheets are printed: every file there holds the keys
 ```

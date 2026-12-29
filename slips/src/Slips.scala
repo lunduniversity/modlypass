@@ -37,7 +37,7 @@ object Slips {
   private def repeated(values: List[String]): Option[String] = values.diff(values.distinct).headOption
 
   private val Placeholder = "@[a-z]+@".r
-  private val Needed = List("@id@", "@key@", "@url@", "@contact@")
+  private val Needed = List("@id@", "@key@", "@url@", "@contact@", "@course@")
 
   /** At the beginning of a line, so that a comment can mention them. */
   private val (begin, end) = ("\n\\begin{document}", "\n\\end{document}")
@@ -58,8 +58,12 @@ object Slips {
 
   /** Only HTTPS, since the key is sent with each request. */
   def checkUrl(url: String): Either[String, String] =
-    if "https://[A-Za-z0-9.-]+(:[0-9]+)?/[A-Za-z0-9./_-]+".r.matches(url) then Right(url)
+    if "https://[A-Za-z0-9.-]+(:[0-9]+)?/[A-Za-z0-9./_-]*v1".r.matches(url) then Right(url)
     else Left(s"the address should be like https://<public-host>/modlypass/v1; got '$url'")
+
+  def checkCourse(page: String): Either[String, String] =
+    if "https?://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9./_~-]*)?".r.matches(page) then Right(page)
+    else Left(s"the course page should be a web address; got '$page'")
 
   def checkContact(mail: String): Either[String, String] =
     if "[A-Za-z0-9._+-]+@[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+".r.matches(mail) then Right(mail)
@@ -73,9 +77,9 @@ object Slips {
   /** The values are put in as they are: the checks above let through nothing that LaTeX could take
     * for a command, but an underscore needs \detokenize or verbatim around it.
     */
-  def document(template: Template, url: String, contact: String, students: List[Student]): String =
+  def document(template: Template, url: String, contact: String, course: String, students: List[Student]): String =
     val sheets = students.map { s =>
-      val values = Map("@id@" -> s.id, "@key@" -> s.key, "@url@" -> url, "@contact@" -> contact)
+      val values = Map("@id@" -> s.id, "@key@" -> s.key, "@url@" -> url, "@contact@" -> contact, "@course@" -> course)
       Placeholder.replaceAllIn(template.each, m => scala.util.matching.Regex.quoteReplacement(values(m.matched)))
     }
     template.before + sheets.mkString(newSheet) + template.after
