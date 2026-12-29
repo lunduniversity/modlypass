@@ -1,0 +1,85 @@
+% Ett ark per student: nyckeln på ena sidan, instruktionen på den andra. Vik med nyckeln inåt.
+% Programmet slips upprepar allt mellan \begin{document} och \end{document} för varje student och
+% fyller i @id@, @key@, @url@ och @contact@.
+\documentclass[a4paper,12pt]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=20mm]{geometry}
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{6pt}
+\sloppy
+\begin{document}
+{\LARGE\bfseries Din nyckel till kursens språkmodell\par}
+\vspace{8mm}
+Id: \textbf{\large @id@}
+
+\vspace{8mm}
+{\Large\ttfamily\bfseries\detokenize{@key@}\par}
+\vspace{8mm}
+Nyckeln går att skriva med små bokstäver och utan streck. Bokstäverna I, L, O och U finns inte
+i den: det som liknar dem är siffrorna 1 och 0, eller V.
+
+\vspace*{\fill}
+{\Large\bfseries Regler\par}
+\begin{itemize}
+\item Nyckeln är personlig. Ge den inte till någon annan och lägg den aldrig i ett repo.
+\item Använd den bara till arbetet i kursen, och aldrig till att angripa eller missbruka system.
+\item Vi loggar när och hur mycket du använder modellen, och din nätverksadress, men inte dina
+  frågor eller svaren.
+\item Bryter du mot reglerna förlorar du nyckeln.
+\item Har du tappat bort nyckeln, eller kan någon annan ha sett den? Mejla genast
+  \texttt{\detokenize{@contact@}}, så får du en ny och den gamla slutar gälla.
+\end{itemize}
+\newpage
+{\LARGE\bfseries Kom igång med OpenCode\hfill @id@\par}
+\vspace{4mm}
+Din nyckel står på insidan. Visa den inte för andra.
+
+\textbf{1. Installera OpenCode} enligt \texttt{https://opencode.ai/docs}
+
+\textbf{2. Spara nyckeln.} Skapa mappen \texttt{.config/opencode} i din hemkatalog. Lägg där en fil som heter
+\texttt{modlypass-key}, med nyckeln på en rad och inget annat.
+På Linux och Mac: se till att bara du kan läsa den.
+
+{\small\texttt{chmod 600 \textasciitilde/.config/opencode/modlypass-key}\par}
+
+\textbf{3. Lägg in modellen.} Skapa filen \texttt{opencode.json} i samma mapp:
+
+{\small
+\begin{verbatim}
+{
+  "model": "modlypass/Qwen4-35B-A3B-FP8",
+  "enabled_providers": ["modlypass"],
+  "share": "disabled",
+  "provider": {
+    "modlypass": {
+      "npm": "@ai-sdk/openai-compatible",
+      "options": {
+        "baseURL": "@url@",
+        "apiKey": "{file:./modlypass-key}"
+      },
+      "models": {
+        "Qwen4-35B-A3B-FP8": {
+          "limit": { "context": 65536, "output": 8192 }
+        }
+      }
+    }
+  }
+}
+\end{verbatim}
+}
+\textbf{4. Kontrollera modellen.} Starta \texttt{opencode} i en tom mapp och skriv \emph{hej}. Det ska stå
+\texttt{Qwen4-35B-A3B-FP8} som modell. \textbf{Står det något annat, sluta genast:} då är det ett fel i
+\texttt{opencode.json}, och OpenCode skickar det du skriver och din kod till en främmande modell på nätet.
+
+\textbf{Om det inte fungerar}
+\begin{itemize}
+\setlength{\itemsep}{0pt}
+\item \emph{mistyped API key}: ett skrivfel i nyckeln.
+\item \emph{No model is available}: ett skrivfel i \texttt{opencode.json}.
+\item Annars, eller om du har tappat bort nyckeln: mejla \texttt{\detokenize{@contact@}} och skriv
+  ditt id, men aldrig nyckeln.
+\end{itemize}
+\end{document}

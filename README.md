@@ -262,6 +262,24 @@ student keeps the id, so the teacher's list of ids and the usage per id stay the
 course ends, `api-key revoke-students --yes` revokes the keys of all students, and teachers and
 assistants, whose keys have other names, keep theirs.
 
+**Paper slips:** `slips` makes a LaTeX document from `keys.csv`, with one sheet for each student: the
+key and the rules on one side, how to set up OpenCode on the other. Fold it with the key inwards; the
+id is on the outside. The text is `slips/slip-sv.tex`, in Swedish: copy and change it as you like. The
+program needs no gateway and knows no names. Work in a folder that only you can read:
+
+```
+mkdir -m 700 ~/slips
+deploy/keys.sh api-key new-students 25 > ~/slips/keys.csv && chmod 600 ~/slips/keys.csv
+scala run slips -- ~/slips/keys.csv slips/slip-sv.tex https://<public-host>/modlypass/v1 <your e-mail>
+cd ~/slips && pdflatex slips.tex      # print two-sided, on a printer that you control
+rm -r ~/slips                         # when the sheets are printed: every file there holds the keys
+```
+
+**OpenCode's settings must name the only provider allowed** (`"enabled_providers": ["modlypass"]`).
+Without it, OpenCode 2 goes to a free model in the cloud when the settings have an error, and sends
+the code there. If the file is not valid JSON, it is ignored altogether, that line too. So always
+check, before any real work, that OpenCode shows the name of the course's model.
+
 **Using a key:** With the gateway behind a reverse proxy (`TRUSTED_PROXY` set to
 its address, the proxy sending `X-Forwarded-For` and `X-Forwarded-Proto`), a user sets
 `https://<public-host>/modlypass/v1` as the OpenAI base URL and the key as the API key (in

@@ -112,8 +112,8 @@ Steps are numbered in order, each with who does it. A step marked "not built" is
   * Spec: 2. Admin: asks modlypass for as many keys as there are students (api-key new-students 25) and saves the output as keys.csv.
   * Spec: 3. modlypass: takes the next free ids, makes a key for each, stores the ids and the hashes, and prints id and key as CSV. The keys work at once.
   * Spec: 4. Admin: adds the ids to the list of students, one per row, and saves it as students.csv.
-  * Spec: 5. Admin: hands each student their key (Issue: keyHandout).
-  * Spec: 6. Admin: deletes keys.csv.
+  * Spec: 5. Admin: prints one sheet for each student (Feature: keySlips), and hands each student the sheet with their id.
+  * Spec: 6. Admin: deletes keys.csv and the files that the sheets were printed from.
   * Example: A student who comes later: the same steps with new-students 1, and a new row in students.csv.
   * Example: A student who leaves: the admin finds the id in students.csv and revokes it (api-key revoke s007). The id is not given to anyone else.
   * Example: The next time the course is given: the same steps. The ids go on where they ended, for example from s026, since the key store is kept (UseCase: endCourse).
@@ -459,8 +459,8 @@ Open questions we investigate with measurements before anything is decided. We a
 * Issue: workerOutsideHpc relatesTo Issue: smarterModel
 
 * Issue: keyHandout has
-  * Comment: Decided and built 2026-12-29: ids for students are numbers that only grow, s001, s002 and so on (the command new-students), and are never used again. The gateway knows an id and the hashes of all its keys, of which at most one is active. The teacher alone knows which student has which id, in a list outside the gateway. The command rotate gives an id a new key and revokes the old one. Of the ideas below, keyBatch is built, but as CSV and without printing, and shorterStudentKeys is built, with the check done by the gateway. Not built: printed slips.
-  * Spec: Investigate how API keys reach the students. The steps are in UseCase: createStudentKeys. Current plan for step 5: printed slips handed to each student in a lecture, with id and key.
+  * Comment: Decided and built 2026-12-29: ids for students are numbers that only grow, s001, s002 and so on (the command new-students), and are never used again. The gateway knows an id and the hashes of all its keys, of which at most one is active. The teacher alone knows which student has which id, in a list outside the gateway. The command rotate gives an id a new key and revokes the old one. Of the ideas below, keyBatch is built, as CSV, with printing as a program of its own (Feature: keySlips), and shorterStudentKeys is built, with the check done by the gateway.
+  * Spec: Investigate how API keys reach the students. The steps are in UseCase: createStudentKeys. Step 5: printed slips handed to each student in a lecture (Feature: keySlips).
   * Why: No digital copy of a key in mail or a learning platform, and the usage log names only slip numbers.
   * Comment: A list of names and ids, also on paper, is personal data under GDPR (a structured manual filing system), so keep it minimal, inform the students, and delete it after the course.
   * Idea: groupedKeyInput has
@@ -473,6 +473,18 @@ Open questions we investigate with measurements before anything is decided. We a
     * Why: About a third of today's 43 characters to type, with no mixed case and no look-alike characters. 80 bits is enough even if the stored hashes leak (offline guessing at billions per second would take far longer than the course), and online guessing is stopped by Feature: failBan. Keys live only for the course and are revoked afterwards. With the check character, typos never reach the gateway, so they do not count towards Feature: failBan when many students behind one address type their slips at once.
 
 * Issue: keyHandout relatesTo Feature: apiKeys
+* Issue: keyHandout relatesTo Feature: keySlips
+
+* Feature: keySlips has
+  * Spec: A program on the admin's computer, without the gateway, makes a LaTeX document from keys.csv with one sheet for each student, to print on both sides and fold. Inside: id, key and rules of use. Outside: id, how to set up OpenCode, and whom to write to when a key is lost. The text is a LaTeX file that the admin can change; a Swedish one comes with it.
+  * Spec: Each student begins on a new sheet, also when the text is longer, so that no key is on the back of another student's sheet.
+  * Spec: It refuses keys.csv if others can read it, if an id or a key is there twice, or if a key is mistyped, and an address that is not HTTPS. The document is readable only by the admin, and no message shows a key.
+  * Why: A key on paper leaves no copy in mail or a learning platform. The sheets have no names, so the program never sees who the students are, and a sheet that is found does not tell whose it is.
+  * Comment: Built 2026-12-29 as slips/. A shared printer may keep a copy of what it prints.
+
+* Feature: keySlips requires Feature: adminKeyCommand
+* Feature: keySlips requires Data: keyList
+* Feature: keySlips helps Goal: studentsUseCodingModels
 * Issue: keyHandout relatesTo UseCase: createStudentKeys
 
 * Issue: courseEnd has
@@ -499,6 +511,7 @@ Open questions we investigate with measurements before anything is decided. We a
   * Why: The service runs on HPC centre resources under their acceptable-use rules, and the teacher is responsible for the students' indirect use.
   * Comment: The risk is limited: the model is an open model anyone can download and run without restrictions, so the service adds free GPU time, not new capability; and the model runs without tools on the GPU node, so anything it suggests runs on the student's own machine. No content filtering (a model reading prompts) is planned: it would break the promise not to read prompts.
   * Idea: usageRules has
+    * Comment: 2026-12-29: a first version is on the slips (Feature: keySlips), without a reference to the HPC centre's rules.
     * Spec: Short rules of use on the key slip and in the student setup repo's README, accepted when the key is received: course work only, key is personal, no attempts to attack or misuse systems, what is logged, and that breaking the rules revokes the key and may be reported under the university's rules; refer to the HPC centre's acceptable-use rules.
   * Idea: revokeAsSanction has
     * Spec: Revoking the key at once is the sanction, with the reason noted outside any repo.
@@ -614,6 +627,7 @@ Open questions we investigate with measurements before anything is decided. We a
   * Feature: multiBackend
   * Feature: stickyRouting
   * Feature: gettingStartedPage
+  * Feature: keySlips
   * Feature: agentSkills
   * Feature: vllmTrial
   * Feature: adminActions
@@ -1028,6 +1042,8 @@ Open questions we investigate with measurements before anything is decided. We a
 
 * Feature: gettingStartedPage has
   * Spec: A short page telling students how to install OpenCode and use their key.
+  * Comment: 2026-12-29: the sheet with the key says it on paper (Feature: keySlips). Left: a page to copy opencode.json from. It holds no secret, and to type it from paper is where errors come from.
+  * Comment: 2026-12-29: tried with OpenCode 2.4.2 and 2.7.0 in a container without network. When the settings have an error, OpenCode can go to a free model in the cloud without a warning. With enabled_providers it stops instead, but a file that is not valid JSON is ignored altogether. A file to copy avoids this, and the student checks the name of the model first.
 
 * Feature: agentSkills has
   * Spec: Ready-made skill or instruction files for OpenCode and Pi that teach the model the course's tools: Scala with scala-cli (using directives first in the file, program arguments after --, @main does not use default parameter values, how to run tests) and reqT-lang for spec-driven development. Plus the client permission settings that let the agent run scala-cli.

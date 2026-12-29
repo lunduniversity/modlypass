@@ -6,7 +6,7 @@ class BuildTest extends munit.FunSuite {
   test("no arguments: compile and test all projects") {
     val plan = parseArgs(Nil).toOption.get
     assertEquals(plan.commands, List(Compile, Test))
-    assertEquals(names(plan.projects), List("common", "worker", "gateway", "client", "quality", "loadtest", "build"))
+    assertEquals(names(plan.projects), List("common", "worker", "gateway", "client", "quality", "loadtest", "slips", "build"))
   }
 
   test("commands run in the order clean, compile, test, whatever the argument order") {
