@@ -50,11 +50,11 @@ These are the decisions so far. They will be refined in `PRD.md`.
 
 - **Students are indirect users.** They get no account at the HPC centre and no shell access. The
   teacher running the gateway holds the HPC account and is responsible for the service. Every request
-  is traceable to one student through the gateway's log.
-- **One API key per student.** Version 1: an admin command reads the course list (CSV with name and
-  e-mail), creates the keys, and writes one ready-to-send message per student containing the key, a
-  complete `opencode.json` snippet and a link to a getting-started page. Messages are e-mailed
-  automatically if the host can send mail, otherwise by hand.
+  is traceable to one student through the gateway's log and the teacher's list of ids.
+- **One API key per student, and the gateway does not know who the students are.** An admin command
+  makes as many keys as are asked for, with ids `s001`, `s002` and so on. The teacher alone has the
+  list of which student has which id, and hands out the keys. The steps are in [PRD.md](PRD.md),
+  "Use cases": keys at course start, a new key for one student, and the end of the course.
 - **Only a hash of each key is stored.** A lost or leaked key is revoked and reissued with one
   command.
 - **No central single sign-on.** An e-mail login link (one-time link to a course-list address) may
@@ -119,7 +119,7 @@ will be refined together with the centre.
   the service towards the HPC centre.
 - Students are **indirect users**: they have no account at the HPC centre, no shell, no file
   access and no access to the scheduler. The only thing they can reach is a chat-completion API.
-- Every request is traceable to one student through the gateway's log.
+- Every request is traceable to one student through the gateway's log and the teacher's list of ids.
 
 ### Access control, step by step
 
