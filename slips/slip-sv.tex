@@ -23,7 +23,8 @@ Utskriven \today. Nyckeln gäller till och med \textbf{@until@}.
 \vspace{8mm}
 {\Large\ttfamily\bfseries\detokenize{@key@}\par}
 \vspace{8mm}
-Nyckeln går att skriva med små bokstäver och utan streck. Bokstäverna I, L, O och U finns inte
+\textbf{\texttt{mpk\_} är en del av nyckeln och måste skrivas med.} Resten går att skriva med små bokstäver
+och utan streck. Bokstäverna I, L, O och U finns inte
 i den: det som liknar dem är siffrorna 1 och 0, eller V.
 
 \vspace*{\fill}
@@ -60,8 +61,8 @@ curl -f -o opencode.json @url@/opencode.json
 Det går också att öppna adressen i en webbläsare och spara filen i mappen \texttt{.config/opencode} i din
 hemkatalog. Hämta alltid filen, skriv inte av den.
 
-\textbf{3. Spara nyckeln.} Lägg en fil som heter \texttt{modlypass-key} i samma mapp, med nyckeln på en rad och
-inget annat. På Linux och Mac: se till att bara du kan läsa den.
+\textbf{3. Spara nyckeln.} Lägg en fil som heter \texttt{modlypass-key} i samma mapp, med hela nyckeln på en rad,
+från \texttt{mpk\_} till sista tecknet, och inget annat. På Linux och Mac: se till att bara du kan läsa den.
 
 {\small
 \begin{verbatim}
