@@ -3,8 +3,8 @@
 OpenAI-compatible gateway to coding models on shared GPUs, with per-user keys and fair-share budgets.
 
 > **Status: early pilot.** The teacher does agentic coding with OpenCode or Pi through the
-> gateway and an Ollama worker on an HPC GPU node; the worker connects out to the gateway
-> ([`PROTOCOL.md`](PROTOCOL.md)). API keys work; fair sharing between users is next. This README is the design overview; requirements are in
+> gateway and a worker with vLLM or Ollama on an HPC GPU node; the worker connects out to the gateway
+> ([`PROTOCOL.md`](PROTOCOL.md)). API keys and fair sharing between keys are built; budgets in GPU-seconds are not. This README is the design overview; requirements are in
 > [`PRD.md`](PRD.md). modlypass is a pilot at Lund University and **not** an official university
 > service.
 
@@ -30,8 +30,8 @@ fairly shared, budgeted and accounted for.
                                └───────────────────────────────┘         └────────────────────────┘
 ```
 
-1. The teacher creates one API key per student from the course list and sends it out, together with
-   a ready-to-paste `opencode.json` snippet.
+1. The teacher creates one API key per student and hands it out on paper. The student fetches a
+   ready `opencode.json` from the gateway.
 2. The student's OpenCode sends OpenAI-compatible requests (`/v1/chat/completions`, streaming, tool
    calls) to modlypass with `Authorization: Bearer <key>`.
 3. modlypass checks the key and the student's budget, queues the request fairly, and hands it to a
@@ -67,11 +67,11 @@ These are the decisions so far. They will be refined in `PRD.md`.
   one that has used the least in the last few minutes. Use is counted in tokens with weights, where
   a reply token counts 12 times a new prompt token, and one that is already in the model server's
   cache almost nothing. Free capacity is never held back.
-- **Budgets in GPU-seconds**: how long each request held a slot on the GPU. This is the real cost.
+- **Budgets in GPU-seconds** (planned): how long each request held a slot on the GPU. This is the real cost.
   Tokens are a poor measure with coding agents, which resend the whole conversation and file
   contents on every turn.
 - **Tokens are logged** for statistics, read from the usage data in the last streamed chunk.
-- **`GET /me`** shows a student their own usage and remaining budget. Admins can top up budgets.
+- **`GET /me`** (planned) will show a student their own usage and remaining budget. Admins can top up budgets.
 - **Group priority** (group A has priority in time slot X, but others still get unused capacity) is
   a possible later addition, only if measured queue waits call for it.
 
@@ -90,8 +90,8 @@ These are the decisions so far. They will be refined in `PRD.md`.
 
 - First model: **`qwen3-coder:30b`** (mixture of experts, about 3B active parameters, about 19 GB
   at 4-bit).
-- First backend: **Ollama**, because it is quick to set up. **vLLM** will be measured before real
-  use, since it batches many users' requests far better.
+- First backend: **Ollama**, because it is quick to set up. **vLLM** batches many users' requests
+  far better, and was chosen for the course after measurements on one GPU.
 - The backend is anything OpenAI-compatible, so modlypass is not tied to one HPC centre or one
   inference server.
 
@@ -159,14 +159,14 @@ teacher's SSH tunnel) still works without a key; a key that is sent there is che
 ### Limiting misuse and cost
 
 - At most two requests in flight per student (configurable), served through a fair queue.
-- A budget in GPU-seconds per student and period. When it is used up, requests are refused with a
+- Planned: a budget in GPU-seconds per student and period. When it is used up, requests are refused with a
   clear message.
 - The model server runs only during agreed service hours, within the HPC project's allocation.
 
 ### What is logged
 
 - **Logged:** student id (from the key), time, model, HTTP status, duration, queue wait,
-  GPU-seconds and token counts.
+  token counts and the network address that the request came from.
 - **Never logged or stored:** prompts, code, file contents, replies.
 - Logs stay on the gateway host and are used only to run the service, share GPU time fairly and
   report usage to the HPC centre.
@@ -203,7 +203,7 @@ effects in them.
 | Directory | Runs on | What it does | Dependencies |
 |---|---|---|---|
 | `worker/` | HPC GPU node | Starts Ollama, checks the GPU, the port and the model, loads the model, reports how much of it is on the GPU, sends a warm-up chat request so the first user does not wait for the cold start, writes node and port to `~/.local/state/modlypass/worker.properties`. Then either connects out to the gateway over WebSocket (`--gateway`, iteration 2) or prints the SSH tunnel command as before. `--attach URL` uses a model server that already runs instead | os-lib, upickle, `common/` |
-| `gateway/` | gateway host | Jetty 12 behind a thin Scala facade (`Server.scala`). Relays `/modlypass/v1/*` to a connected worker (first-come queue, slots, cancel), or to the backend URL (the SSH tunnel) when no worker is connected; accepts workers at `/modlypass/worker` with a worker key; `/modlypass/health` shows how many workers are ready, how many are loading their model, and the queue; `/modlypass/` is a public info page; one metadata line per request (never content) to the console and `~/.local/state/modlypass/gateway.log`; the relay is loopback-only until API keys come | Jetty 12, upickle, `common/` |
+| `gateway/` | gateway host | Jetty 12 behind a thin Scala facade (`Server.scala`). Relays `/modlypass/v1/*` to a connected worker (fair queue between keys, slots, cancel), or to the backend URL (the SSH tunnel) when no worker is connected; accepts workers at `/modlypass/worker` with a worker key; `/modlypass/health` shows how many workers are ready, how many are loading their model, and the queue; `/modlypass/` is a public info page; one metadata line per request (never content) to the console and `~/.local/state/modlypass/gateway.log`; the relay needs an API key, except on loopback | Jetty 12, upickle, `common/` |
 | `client/` | your machine | Dumb terminal chat: reads prompts from stdin, keeps the conversation, prints the streamed reply and the time to first token (`/reset`, `/quit`) | ujson |
 | `common/` | (shared) | Code used by more than one project, included with `//> using file ../common/src`: the protocol messages of [`PROTOCOL.md`](PROTOCOL.md), the worker's side of the connection (`WorkerLink.scala`), the key rules, and thin wrappers over the JDK's concurrency classes | upickle |
 
@@ -215,18 +215,33 @@ the commands. No sbt or Mill (reasons in `Design: buildTool` in [`PRD.md`](PRD.m
 Settings live in `~/.config/modlypass/settings.conf` (`KEY=value` lines), shared by all parts:
 
 ```
-ACCOUNTNAME=<slurm-account>   # worker/start-interactive.sh (see: projinfo)
-PARTITION=gpua40              # optional, default gpua40
-PORT=8099                     # gateway port (default 8099)
-GATEWAY_SSH=<ssh-host>        # your machine: client/tunnel.sh opens the tunnel to this host
-BACKEND=http://127.0.0.1:11500  # gateway backend: the local end of the tunnel to the worker
+# Comments must stand on lines of their own: after a value they become a part of it.
+# Worker, for start-interactive.sh and submit.sh (see: projinfo)
+ACCOUNTNAME=<slurm-account>
+# optional, default gpua40
+PARTITION=gpua40
+# gateway port (default 8099)
+PORT=8099
+# your machine: client/tunnel.sh opens the tunnel to this host
+GATEWAY_SSH=<ssh-host>
+# gateway backend: the local end of the tunnel to the worker
+BACKEND=http://127.0.0.1:11500
+
 # From iteration 2: the worker connects out instead of the tunnel
-GATEWAY_URL=wss://<gateway-host>/modlypass/worker  # worker: where to connect (unset = tunnel mode)
-WORKER_KEY_FILE=/home/<you>/.config/modlypass/worker-key  # worker: its key (the default; chmod 600)
-WORKER_NETS=<hpc-range>/24    # gateway: where workers may connect from (empty = loopback only)
-TRUSTED_PROXY=<proxy-address> # gateway: the reverse proxy whose X-Forwarded-For is believed
-PUBLIC_URL=https://<public-host>/modlypass  # gateway: its address in the settings that students fetch
-PLAIN_WORKERS=false           # gateway: true allows unencrypted workers, only until HTTPS works
+# worker: where to connect (unset = tunnel mode)
+GATEWAY_URL=wss://<gateway-host>/modlypass/worker
+# worker: its key (the default; chmod 600)
+WORKER_KEY_FILE=/home/<you>/.config/modlypass/worker-key
+# gateway: where workers may connect from (empty = loopback only)
+WORKER_NETS=<hpc-range>/24
+# gateway: the reverse proxy whose X-Forwarded-For is believed
+TRUSTED_PROXY=<proxy-address>
+# gateway: its address in the settings that students fetch
+PUBLIC_URL=https://<public-host>/modlypass
+# gateway: off = no thinking for anybody; client (the default) = each request decides
+THINKING=client
+# gateway: true allows unencrypted workers, only until HTTPS works
+PLAIN_WORKERS=false
 ```
 
 A worker key is created on the gateway host with
@@ -275,6 +290,7 @@ deploy/keys.sh api-key new-students 25 > ~/slips/keys.csv && chmod 600 ~/slips/k
 scala run slips -- ~/slips/keys.csv slips/slip-sv.tex https://<public-host>/modlypass <your e-mail> <course page> <last day>
 cd ~/slips && pdflatex slips.tex      # print two-sided, on a printer that you control
 rm -r ~/slips                         # when the sheets are printed: every file there holds the keys
+                                      # (so keep the list of students, students.csv, somewhere else)
 ```
 
 **Settings for OpenCode:** [`client/opencode/opencode.json`](client/opencode/opencode.json) is a

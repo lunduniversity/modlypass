@@ -1,6 +1,6 @@
 # Worker cheat sheet (on the HPC login node)
 
-The worker runs in a Slurm job next to Ollama on a GPU node and connects out to the gateway.
+The worker runs in a Slurm job on a GPU node, with vLLM or Ollama, and connects out to the gateway.
 Background: [../README.md](../README.md), protocol: [../PROTOCOL.md](../PROTOCOL.md).
 
 | what | where |

@@ -32,7 +32,7 @@ listed under it, which are specified further down. Dates are targets, not promis
 
 * Release: stableVersion has
   * Gist: Version 1.0.0, ready for the students of the course: tested under load, with budgets, student messages and a getting-started page.
-  * Comment: Target: 11 January 2027. The course starts on Monday 18 January 2027; students get their keys by e-mail or on paper at the first lecture at 15:00 that day, before the project kickoff later that week.
+  * Comment: Target: 11 January 2027. The course starts on Monday 18 January 2027; students get their keys on paper at the first lecture at 15:00 that day, before the project kickoff later that week.
   * Issue: contrib has
     * Spec: Before students see the repository: a CONTRIBUTING.md telling students how to report problems and contribute (issues, pull requests, how to build and test with build.scala), a code of conduct, and a CONTRIBUTORS.md listing who has contributed.
     * Why: Students in the course may want to improve the tool they use, which is good for them and for the project.
@@ -101,7 +101,7 @@ Steps are numbered in order, each with who does it. A step marked "not built" is
   * Spec: The admin's own file students.csv, with a student and an id on each row. Readable only by the admin, never in a repository or a synchronised folder, and never read by modlypass.
 
 * Data: keyList has
-  * Spec: The file keys.csv, with an id and a key on each row, as printed by modlypass. Readable only by the admin, and deleted when the keys are handed out.
+  * Spec: The file keys.csv, with an id and a key on each row, as printed by modlypass. Readable only by the admin, and deleted when the sheets are printed.
 
 * Data: keyHashes has
   * Spec: The key store of modlypass: ids and hashes of keys, active and revoked. No keys and no names.
@@ -317,7 +317,7 @@ Steps are numbered in order, each with who does it. A step marked "not built" is
 
 ## Investigations and ideas
 
-Open questions we investigate with measurements before anything is decided. We assume Ollama, because it is not known if or when vLLM will be available.
+Open questions we investigate with measurements before anything is decided. The first ones assumed Ollama; the course uses vLLM (Issue: vllmIntegration).
 
 * Issue: contextSize has
   * Spec: Investigate how long a conversation each user can have, and how many conversations one GPU can hold at once, with Ollama on a 48 GB A40.
@@ -335,15 +335,15 @@ Open questions we investigate with measurements before anything is decided. We a
     * Spec: Let vLLM keep a second, larger KV cache in the GPU node's memory (its OffloadingConnector), so that a conversation pushed out of GPU memory is copied back instead of computed again. This uses the node's memory rather than its cores.
     * Why: Load test on one A40, 2026-12-26: the KV cache (271k tokens) held 8 busy coding-agent sessions, just barely; with 12 and 16 it filled within minutes and the time to first token grew to 10 to 20 s, partly because evicted conversations were computed again. A prompt of 59k tokens took about 10 s to its first token. By estimate, copying a 35k conversation back from memory takes well under a second, and 100 GB holds at least 20 times what the GPU does.
     * Comment: Limit: requests that generate at the moment still need their cache on the GPU. So this gives room for more open conversations, not for more active ones, and a slot limit is still needed. Students pause to read and think, so it should help them more than it helps load test sessions without pauses.
-    * Comment: To find out before there is a dedicated GPU, in ordinary short jobs: (1) does the qwen4 image start with the connector, given the model's mixed layer types and FP8 cache; (2) is the first token fast when an evicted conversation comes back; (3) stages of 8, 12 and 16 sessions with pauses, with and without the memory cache. (1) and (2) fit in one job of about half an hour. The job must ask Slurm for the memory; submit.sh does not do that yet. vLLM already holds about 32 GB of the model in the node's memory.
+    * Comment: To find out before there is a dedicated GPU, in ordinary short jobs: (1) does the qwen4 image start with the connector, given the model's mixed layer types and FP8 cache; (2) is the first token fast when an evicted conversation comes back; (3) stages of 8, 12 and 16 sessions with pauses, with and without the memory cache. (1) and (2) fit in one job of about half an hour. The job must ask Slurm for the memory; the options for that in submit.sh are on the branch submit-memory, not yet tried. vLLM already holds about 32 GB of the model in the node's memory.
 
 * Issue: vllmIntegration has
-  * Spec: Investigate what it takes to run the worker with vLLM instead of Ollama (Feature: vllmTrial), once the HPC centre has vLLM (promised, not yet available).
+  * Spec: Investigate what it takes to run the worker with vLLM instead of Ollama (Feature: vllmTrial), now that the HPC centre has vLLM.
   * Comment: Sketch 2026-12-14. The gateway relays /v1/* unchanged and vLLM serves the same /v1/chat/completions and /v1/models, so protocol, gateway and client settings stay almost as they are. The Ollama-specific parts are all in the worker: starting ollama serve with OLLAMA_* settings, the model check (/api/tags), the GPU check (/api/ps), the start wait (/api/version), the preload (/api/generate with keep_alive), and the Ollama module in the job scripts.
   * Idea: engineOption has
     * Spec: A worker option --engine ollama|vllm. For vLLM: start vllm serve with the model, bound to 127.0.0.1, a random --api-key that the worker sends on each request, --max-model-len and --gpu-memory-utilization; health via /health and /v1/models; no preload, since vLLM loads the model at start. The job scripts load a vLLM module (or the official image via Apptainer).
-    * Comment: Built 2026-12-25: --engine vllm (Apptainer image, random key in the environment, /health), and --slots N, sent in hello, so the gateway sends N requests at once (it was always 1). The most tokens per request is vLLM's --max-model-len (the worker's --ctx); a cap in the gateway is not built. Not yet run on a GPU node.
-  * Comment: 2026-12-25: loadtest/ measures concurrency along the students' path: N OpenCode sessions at once, each in its own rootless container without network, through the gateway. Tried with a fake model only so far.
+    * Comment: Built 2026-12-25: --engine vllm (Apptainer image, random key in the environment, /health), and --slots N, sent in hello, so the gateway sends N requests at once (it was always 1). The most tokens per request is vLLM's --max-model-len (the worker's --ctx); a cap in the gateway is not built. Run on a GPU node since 2026-12-26 (the load test with up to 20 slots).
+  * Comment: 2026-12-25: loadtest/ measures concurrency along the students' path: N OpenCode sessions at once, each in its own rootless container without network, through the gateway. Run against vLLM on one A40 2026-12-26: 8 busy sessions go well, from 12 the KV cache fills.
   * Idea: vllmToolParser has
     * Spec: Start vLLM with --enable-auto-tool-choice --tool-call-parser qwen3_coder and test file edits first, since edits fail with Ollama (Issue: toolCallParsing, Idea: vllmParsers).
   * Idea: vllmModelFormat has
@@ -1006,7 +1006,7 @@ Open questions we investigate with measurements before anything is decided. We a
 * Test: greedyKey has
   * Spec: One key with many requests at once and several keys with one each ask for answers without pause (loadtest share). Every key gets about the same part of the reply tokens, no ordinary key is refused, and the total is no lower than without the fair queue.
   * Comment: Class-sized runs 2026-12-26 with the fake model server, 25 keys and 20 slots: with 3 greedy keys (10 requests at once each) no ordinary key was refused and their median wait was about 1 s. With 15 greedy keys the full queue shut out ordinary keys (one got no answer at all), which led to the rule that a key with nothing in the queue may always join it.
-  * Comment: Passed 2026-12-26 with the fake model server. To do on a real GPU, with fewer slots than requests (Feature: slotLimit).
+  * Comment: Passed 2026-12-26 with the fake model server. Run on one A40 the same day with 4 slots (Feature: slotLimit): the greedy key got 35 %, not the expected 20 %, before Feature: tokenFairQueue. To do again on the GPU with that queue.
 
 * Test: twoClientsConcurrently verifies Goal: fairSharing
 * Test: greedyKey verifies Goal: fairSharing
