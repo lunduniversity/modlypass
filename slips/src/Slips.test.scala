@@ -3,7 +3,7 @@ import java.nio.file.attribute.PosixFilePermissions
 
 class SlipsTest extends munit.FunSuite {
 
-  private val url = "https://host.example/modlypass/v1"
+  private val url = "https://host.example/modlypass"
   /** Keys that belong to nobody, each from a number. */
   private val keys = Iterator.from(1).map(i => BigInt(7).pow(28) * i).flatMap(Keys.shortKey).take(9).toList
   private val students = keys.zipWithIndex.map((k, i) => (id = f"s${i + 1}%03d", key = k))
@@ -46,7 +46,7 @@ class SlipsTest extends munit.FunSuite {
 
   test("only an https address, and an e-mail address, with nothing that LaTeX could run") {
     assert(Slips.checkUrl(url).isRight)
-    for bad <- List("http://host.example/modlypass/v1", "https://<public-host>/modlypass/v1", "https://h/\\v1", course, "") do
+    for bad <- List("http://host.example/modlypass", "https://<public-host>/modlypass", "https://host.example/modlypass/v1", course, "") do
       assert(Slips.checkUrl(bad).isLeft, bad)
     for good <- List(course, "https://course.example") do assert(Slips.checkCourse(good).isRight, good)
     for bad <- List("course.example", "https://c.example/\\x", "https://c.example/{a}", "") do assert(Slips.checkCourse(bad).isLeft, bad)

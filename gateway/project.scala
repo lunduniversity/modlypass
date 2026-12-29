@@ -4,6 +4,7 @@
 //> using javaOpt --sun-misc-unsafe-memory-access=allow
 //> using javaOpt -Dorg.eclipse.jetty.LEVEL=WARN
 //> using file ../common/src
+//> using resourceDir ../client/opencode
 //> using dep com.lihaoyi::upickle:4.4.3
 //> using dep org.eclipse.jetty:jetty-server:12.1.15
 //> using dep org.eclipse.jetty.websocket:jetty-websocket-jetty-server:12.1.15

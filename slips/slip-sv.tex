@@ -47,37 +47,28 @@ Om modlypass: \texttt{https://github.com/lunduniversity/modlypass}
 
 \textbf{1. Installera OpenCode} enligt \texttt{https://opencode.ai/docs}
 
-\textbf{2. Spara nyckeln.} Skapa mappen \texttt{.config/opencode} i din hemkatalog. Lägg där en fil som heter
-\texttt{modlypass-key}, med nyckeln på en rad och inget annat.
-På Linux och Mac: se till att bara du kan läsa den.
-
-{\small\texttt{chmod 600 \textasciitilde/.config/opencode/modlypass-key}\par}
-
-\textbf{3. Lägg in modellen.} Skapa filen \texttt{opencode.json} i samma mapp:
+\textbf{2. Hämta inställningarna.} Har du redan en egen \texttt{opencode.json} i mappen, spara en kopia först:
+den skrivs över.
 
 {\small
 \begin{verbatim}
-{
-  "model": "modlypass/Qwen4-35B-A3B-FP8",
-  "enabled_providers": ["modlypass"],
-  "share": "disabled",
-  "provider": {
-    "modlypass": {
-      "npm": "@ai-sdk/openai-compatible",
-      "options": {
-        "baseURL": "@url@",
-        "apiKey": "{file:./modlypass-key}"
-      },
-      "models": {
-        "Qwen4-35B-A3B-FP8": {
-          "limit": { "context": 65536, "output": 8192 }
-        }
-      }
-    }
-  }
-}
+mkdir -p ~/.config/opencode
+cd ~/.config/opencode
+curl -f -o opencode.json @url@/opencode.json
 \end{verbatim}
 }
+Det går också att öppna adressen i en webbläsare och spara filen i mappen \texttt{.config/opencode} i din
+hemkatalog. Hämta alltid filen, skriv inte av den.
+
+\textbf{3. Spara nyckeln.} Lägg en fil som heter \texttt{modlypass-key} i samma mapp, med nyckeln på en rad och
+inget annat. På Linux och Mac: se till att bara du kan läsa den.
+
+{\small
+\begin{verbatim}
+chmod 600 ~/.config/opencode/modlypass-key
+\end{verbatim}
+}
+
 \textbf{4. Kontrollera modellen.} Starta \texttt{opencode} i en tom mapp och skriv \emph{hej}. Det ska stå
 \texttt{Qwen4-35B-A3B-FP8} som modell. \textbf{Står det något annat, sluta genast:} då är det ett fel i
 \texttt{opencode.json}, och OpenCode skickar det du skriver och din kod till en främmande modell på nätet.
@@ -86,7 +77,7 @@ På Linux och Mac: se till att bara du kan läsa den.
 \begin{itemize}
 \setlength{\itemsep}{0pt}
 \item \emph{mistyped API key}: ett skrivfel i nyckeln.
-\item \emph{No model is available}: ett skrivfel i \texttt{opencode.json}.
+\item \emph{No model is available}: fel i \texttt{opencode.json}. Hämta filen igen.
 \item Annars, eller om du har tappat bort nyckeln: mejla \texttt{\detokenize{@contact@}} och skriv
   ditt id, men aldrig nyckeln.
 \end{itemize}

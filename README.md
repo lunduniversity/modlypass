@@ -225,6 +225,7 @@ GATEWAY_URL=wss://<gateway-host>/modlypass/worker  # worker: where to connect (u
 WORKER_KEY_FILE=/home/<you>/.config/modlypass/worker-key  # worker: its key (the default; chmod 600)
 WORKER_NETS=<hpc-range>/24    # gateway: where workers may connect from (empty = loopback only)
 TRUSTED_PROXY=<proxy-address> # gateway: the reverse proxy whose X-Forwarded-For is believed
+PUBLIC_URL=https://<public-host>/modlypass  # gateway: its address in the settings that students fetch
 PLAIN_WORKERS=false           # gateway: true allows unencrypted workers, only until HTTPS works
 ```
 
@@ -271,15 +272,25 @@ printed: the keys work until `api-key revoke-students --yes`. Work in a folder t
 ```
 mkdir -m 700 ~/slips
 deploy/keys.sh api-key new-students 25 > ~/slips/keys.csv && chmod 600 ~/slips/keys.csv
-scala run slips -- ~/slips/keys.csv slips/slip-sv.tex https://<public-host>/modlypass/v1 <your e-mail> <course page> <last day>
+scala run slips -- ~/slips/keys.csv slips/slip-sv.tex https://<public-host>/modlypass <your e-mail> <course page> <last day>
 cd ~/slips && pdflatex slips.tex      # print two-sided, on a printer that you control
 rm -r ~/slips                         # when the sheets are printed: every file there holds the keys
 ```
 
-**OpenCode's settings must name the only provider allowed** (`"enabled_providers": ["modlypass"]`).
-Without it, OpenCode 2 goes to a free model in the cloud when the settings have an error, and sends
-the code there. If the file is not valid JSON, it is ignored altogether, that line too. So always
-check, before any real work, that OpenCode shows the name of the course's model.
+**Settings for OpenCode:** [`client/opencode/opencode.json`](client/opencode/opencode.json) is a
+template. With `PUBLIC_URL=https://<public-host>/modlypass` in its settings, the gateway fills in its
+own address, and the students fetch the file from `https://<public-host>/modlypass/opencode.json`. It
+holds no key: OpenCode reads that from the file `modlypass-key` beside it.
+
+```
+mkdir -p ~/.config/opencode && cd ~/.config/opencode
+curl -f -o opencode.json https://<public-host>/modlypass/opencode.json
+```
+
+Fetch the file, do not type it. OpenCode 2 goes to a free model in the cloud when its settings have an
+error, and sends the code there. The line `enabled_providers` stops that, but a file that is not valid
+JSON is ignored altogether, that line too. So always check, before any real work, that OpenCode shows
+the name of the course's model.
 
 **Using a key:** With the gateway behind a reverse proxy (`TRUSTED_PROXY` set to
 its address, the proxy sending `X-Forwarded-For` and `X-Forwarded-Proto`), a user sets

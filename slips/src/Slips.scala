@@ -58,8 +58,8 @@ object Slips {
 
   /** Only HTTPS, since the key is sent with each request. */
   def checkUrl(url: String): Either[String, String] =
-    if "https://[A-Za-z0-9.-]+(:[0-9]+)?/[A-Za-z0-9./_-]*v1".r.matches(url) then Right(url)
-    else Left(s"the address should be like https://<public-host>/modlypass/v1; got '$url'")
+    if "https://[A-Za-z0-9.-]+(:[0-9]+)?/modlypass".r.matches(url) then Right(url)
+    else Left(s"the address should be like https://<public-host>/modlypass; got '$url'")
 
   def checkCourse(page: String): Either[String, String] =
     if "https?://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9./_~-]*)?".r.matches(page) then Right(page)

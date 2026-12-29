@@ -1,0 +1,21 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "modlypass/Qwen4-35B-A3B-FP8",
+  "enabled_providers": ["modlypass"],
+  "share": "disabled",
+  "provider": {
+    "modlypass": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "modlypass",
+      "options": {
+        "baseURL": "https://<public-host>/modlypass/v1",
+        "apiKey": "{file:./modlypass-key}"
+      },
+      "models": {
+        "Qwen4-35B-A3B-FP8": {
+          "limit": { "context": 65536, "output": 8192 }
+        }
+      }
+    }
+  }
+}

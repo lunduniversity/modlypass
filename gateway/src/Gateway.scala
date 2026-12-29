@@ -27,6 +27,7 @@ object Gateway {
   val Version = "0.0.4"
   val Prefix = "/modlypass"
   val RelayPrefix = s"$Prefix/v1/"
+  val SettingsPath = s"$Prefix/opencode.json"
   val WorkerPath = s"$Prefix/worker"
   val RepoUrl = "https://github.com/lunduniversity/modlypass"
 
@@ -44,7 +45,8 @@ object Gateway {
     maxPerKey: Int = WorkerHub.Limits().maxPerKey, // requests in flight per API key
     maxSlots: Int = Routing.MaxSlots,       // requests in flight per worker, if it offers more
     maxWaitingPerKey: Int = WorkerHub.Limits().maxWaitingPerKey, // requests in the queue per API key
-    thinking: Thinking.Mode = Thinking.Mode.Client // whether the model may think before it answers
+    thinking: Thinking.Mode = Thinking.Mode.Client, // whether the model may think before it answers
+    publicUrl: Option[String] = None        // the gateway's address in the settings that students fetch
   )
 
   /** Loopback only (the default), or all interfaces so a reverse proxy on another host can connect. */
@@ -77,7 +79,8 @@ object Gateway {
     "MAX_PER_KEY" -> WorkerHub.Limits().maxPerKey.toString,
     "MAX_SLOTS" -> Routing.MaxSlots.toString,
     "MAX_WAITING_PER_KEY" -> WorkerHub.Limits().maxWaitingPerKey.toString,
-    "THINKING" -> Thinking.Mode.Client.label
+    "THINKING" -> Thinking.Mode.Client.label,
+    "PUBLIC_URL" -> ""
   )
 
   val usage: String =
@@ -89,6 +92,7 @@ object Gateway {
       |           MAX_WAITING_PER_KEY (then refused with 429, default 8),
       |           MAX_SLOTS (at most this many at once per worker, also if it offers more)
       |  model:   THINKING (off: no thinking before the answer, for everybody; client: each request decides, default)
+      |  clients: PUBLIC_URL (https://<public-host>/modlypass: then students can fetch /modlypass/opencode.json)
       |  --bind 0.0.0.0 lets a reverse proxy on another host connect; the API then needs an API key
       |  through the proxy over HTTPS (TRUSTED_PROXY), and stays open without a key on loopback only
       |  usage [--since YYYY-MM-DD] sums the log per API key
@@ -138,7 +142,8 @@ object Gateway {
       slots <- number(merged, "MAX_SLOTS")
       waiting <- number(merged, "MAX_WAITING_PER_KEY")
       thinking <- Thinking.parse(merged.getOrElse("THINKING", ""))
-    yield Settings(bind, port, backend, log, keys, nets, proxy, plain, perKey, slots, waiting, thinking)
+      publicUrl <- ClientSettings.parsePublicUrl(merged.getOrElse("PUBLIC_URL", ""))
+    yield Settings(bind, port, backend, log, keys, nets, proxy, plain, perKey, slots, waiting, thinking, publicUrl)
 
   /** A setting from 1 to the most slots a worker may have. */
   private def number(settings: Map[String, String], name: String): Either[String, Int] =
@@ -263,6 +268,7 @@ object Gateway {
        |<p>This is a <strong>pilot</strong> at Lund University, not an official university service.
        |Access needs a personal key from the course teacher; the API is not open to the public.</p>
        |<ul>
+       |<li>Settings for OpenCode: <a href="$SettingsPath"><code>$SettingsPath</code></a></li>
        |<li>Health: <a href="$Prefix/health"><code>$Prefix/health</code></a></li>
        |<li>Source code and design: <a href="$RepoUrl">$RepoUrl</a></li>
        |</ul>
@@ -383,6 +389,7 @@ object Gateway {
       (prefix = "/", handler = ex => handle(ex, s)(root(ex))),
       (prefix = Prefix, handler = ex => handle(ex, s)(infoPage(ex))),
       (prefix = s"$Prefix/health", handler = ex => handle(ex, s)(health(ex, s, hub))),
+      (prefix = SettingsPath, handler = ex => handle(ex, s)(clientSettings(ex, s))),
       (prefix = RelayPrefix, handler = ex => handle(ex, s)(relay(ex, s, hub, limits))),
       (prefix = AdminAuth.CookiePath, handler = ex => handle(ex, s) {
         val r = admin.handle(ex)
@@ -492,6 +499,21 @@ object Gateway {
     if path != Prefix && path != s"$Prefix/" then respond(ex, 404, """{"error":"not found"}""")
     else if ex.method != "GET" && ex.method != "HEAD" then respond(ex, 405, """{"error":"method not allowed"}""")
     else send(ex, 200, "text/html; charset=utf-8", infoPageHtml)
+
+  /** From client/opencode, which is in the gateway's jar. */
+  lazy val settingsTemplate: String =
+    scala.util.Using.resource(getClass.getResourceAsStream("/opencode.json"))(in => String(in.readAllBytes(), "UTF-8"))
+
+  /** Settings for the students' coding agent. They hold no key, so none is asked for. Only over HTTPS:
+    * someone who could change the address on the way would get the keys.
+    */
+  private def clientSettings(ex: Exchange, s: Settings): Outcome =
+    if ex.path != SettingsPath then respond(ex, 404, """{"error":"not found"}""")
+    else if ex.method != "GET" && ex.method != "HEAD" then respond(ex, 405, """{"error":"method not allowed"}""")
+    else (Access.checkApiOrigin(ex.remoteAddress.getHostAddress, ex.header("X-Forwarded-Proto"), s.trustedProxy), s.publicUrl) match
+      case (Left(_), _) => respond(ex, 403, """{"error":"use https:// through the gateway's public address"}""")
+      case (_, None) => respond(ex, 404, """{"error":"PUBLIC_URL is not set in the gateway's settings"}""")
+      case (_, Some(url)) => respond(ex, 200, ClientSettings.fill(settingsTemplate, url))
 
   private def health(ex: Exchange, s: Settings, hub: WorkerHub): Outcome =
     val probe: Either[String, Unit] =

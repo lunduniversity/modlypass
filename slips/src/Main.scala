@@ -15,7 +15,7 @@ object SlipFiles {
     """usage: scala run slips -- KEYS.csv TEXT.tex URL CONTACT COURSE UNTIL
       |  KEYS.csv  what `api-key new-students N` printed (id,key), readable only by you
       |  TEXT.tex  what a student gets, with @id@, @key@, @url@, @contact@, @course@ and @until@: slips/slip-sv.tex or your own
-      |  URL       the address for the students' coding agents: https://<public-host>/modlypass/v1
+      |  URL       the gateway's address, PUBLIC_URL in its settings: https://<public-host>/modlypass
       |  CONTACT   the e-mail address for a student who has lost a key
       |  COURSE    the address of the course's web page
       |  UNTIL     the last day the keys are to work, like 2027-01-31. It is only printed: the keys work

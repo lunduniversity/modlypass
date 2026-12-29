@@ -57,6 +57,25 @@ class GatewayRelayTest extends munit.FunSuite {
       backend.stop()
   }
 
+  test("settings for OpenCode: with the public address, without a key, and only over HTTPS") {
+    val log = Files.createTempDirectory("modlypass-gw").resolve("gateway.log")
+    val settings = Gateway.Settings("127.0.0.1", 0, URI.create("http://127.0.0.1:1"), log, publicUrl = Some("https://gw.example/modlypass"))
+    def on[A](s: Gateway.Settings)(use: Int => A): A =
+      val gw = Gateway.serve(s)
+      try use(gw.port) finally gw.stop()
+    def get(port: Int, proto: String) = client.send(HttpRequest.newBuilder(URI.create(s"http://127.0.0.1:$port/modlypass/opencode.json"))
+      .header("X-Forwarded-Proto", proto).build(), HttpResponse.BodyHandlers.ofString())
+    on(settings.copy(trustedProxy = Some("127.0.0.1"))) { port =>
+      val res = get(port, "https")
+      assertEquals((res.statusCode(), res.headers().firstValue("Content-Type").orElse("")), (200, "application/json"))
+      assert(res.body().contains("https://gw.example/modlypass/v1"), res.body())
+      assertEquals(get(port, "http").statusCode(), 403)
+      assertEquals(send(port, "/modlypass/opencode.json", "POST", "{}").statusCode(), 405)
+      assertEquals(send(port, "/modlypass/opencode.jsonx").statusCode(), 404)
+    }
+    on(settings.copy(publicUrl = None))(port => assertEquals(send(port, "/modlypass/opencode.json").statusCode(), 404))
+  }
+
   test("through the reverse proxy the API needs HTTPS and a valid API key; the log names the key, never shows it") {
     val backend = Server.start("127.0.0.1", 0, backendRoutes)
     val dir = Files.createTempDirectory("modlypass-gw")

@@ -629,6 +629,7 @@ Open questions we investigate with measurements before anything is decided. We a
   * Feature: stickyRouting
   * Feature: gettingStartedPage
   * Feature: keySlips
+  * Feature: clientSettings
   * Feature: agentSkills
   * Feature: vllmTrial
   * Feature: adminActions
@@ -1043,8 +1044,16 @@ Open questions we investigate with measurements before anything is decided. We a
 
 * Feature: gettingStartedPage has
   * Spec: A short page telling students how to install OpenCode and use their key.
-  * Comment: 2026-12-29: the sheet with the key says it on paper (Feature: keySlips). Left: a page to copy opencode.json from. It holds no secret, and to type it from paper is where errors come from.
-  * Comment: 2026-12-29: tried with OpenCode 2.4.2 and 2.7.0 in a container without network. When the settings have an error, OpenCode can go to a free model in the cloud without a warning. With enabled_providers it stops instead, but a file that is not valid JSON is ignored altogether. A file to copy avoids this, and the student checks the name of the model first.
+  * Comment: 2026-12-29: the sheet with the key says it on paper (Feature: keySlips), and the settings are fetched from the gateway (Feature: clientSettings).
+
+* Feature: clientSettings has
+  * Spec: The gateway answers /modlypass/opencode.json with settings for OpenCode: a template in the repository (client/opencode/opencode.json) with the gateway's own address, PUBLIC_URL in its settings, filled in. They hold no key, so none is asked for. Only over HTTPS, since someone who could change the address on the way would get the keys.
+  * Spec: The settings allow only this provider, and OpenCode reads the key from a file beside them.
+  * Why: Nothing to type, so no typing errors, and the public repository names no host. A new model is changed in one place, and the printed sheets still hold.
+  * Comment: 2026-12-29: tried with OpenCode 2.4.2 and 2.7.0 in a container without network. When the settings have an error, OpenCode can go to a free model in the cloud without a warning. With enabled_providers it stops instead, but a file that is not valid JSON is ignored altogether. So the student also checks the name of the model first.
+
+* Feature: clientSettings helps Goal: studentsUseCodingModels
+* Feature: keySlips requires Feature: clientSettings
 
 * Feature: agentSkills has
   * Spec: Ready-made skill or instruction files for OpenCode and Pi that teach the model the course's tools: Scala with scala-cli (using directives first in the file, program arguments after --, @main does not use default parameter values, how to run tests) and reqT-lang for spec-driven development. Plus the client permission settings that let the agent run scala-cli.
