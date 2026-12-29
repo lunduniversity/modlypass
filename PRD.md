@@ -633,6 +633,7 @@ Open questions we investigate with measurements before anything is decided. We a
   * Feature: agentSkills
   * Feature: vllmTrial
   * Feature: adminActions
+  * Feature: keeper
 
 * Release: later has
   * Gist: Ideas kept for after the pilot, not scheduled.
@@ -839,6 +840,18 @@ Open questions we investigate with measurements before anything is decided. We a
     * Comment: Checked 2026-11-30 in a new 6-minute job: Slurm's TERM came at 19:45:41 (about 2 min 19 s before the limit), reached the JVM (task exit code 143, terminated by TERM) and the gateway saw close code 1000. The safety net was not needed that time; it had found the end time and would have stopped the worker 19 s later.
     * Comment: Fixed 2026-11-30: worker/exec-worker.sh asks scala-cli for the Java command line (scala run --command) and execs it, so Java is the process Slurm signals (checked locally: TERM ends the worker at once, through its shutdown hook). As a safety net the worker asks squeue for the job's end time and stops by itself two minutes before it.
   * Comment: Iteration 2: started by hand, default time 8 hours. Scheduled service hours, finishing replies before closing, and handing over to the next job without a gap belong to the course pilot. At 8 cores for 14 hours a day the service needs about 3,400 core-hours a month if jobs are charged per requested core; waiting in the queue is the bigger risk.
+
+* Feature: keeper has
+  * Spec: A script on the HPC login node (worker/keeper.sh) sees to it that one worker job runs and a next one waits in the queue until a given time, the end of the reservation. The next one starts when the present one ends or crashes (Slurm's dependency singleton, so never two at once). Between its looks at the queue nothing runs on the login node: it schedules its next run with the Unix command at.
+  * Spec: Jobs are given time limits that make them end at a set time at night, since loading the model takes minutes, and that never go beyond the given time, since Slurm does not start a job that would outlast its reservation.
+  * Spec: When squeue does not answer it does nothing. When jobs crash again and again it submits at most one an hour, after four in a day.
+  * Why: Only the admin can submit jobs, with two factors. Without this a crash at night means no model until the admin is awake.
+  * Why: With one GPU in the reservation a new job cannot connect before the old one ends, as Idea: startFromAdmin suggested. A waiting job also starts sooner after a crash than one submitted at the keeper's next run.
+  * Comment: Built 2026-12-29. Tested with a fake Slurm with one GPU and a clock of its own (KeeperTest), through a whole course of ten weeks with a crash in the daytime and five hours when every job crashed. Not tried at the HPC centre.
+  * Comment: Not built: it does not notice a job that runs with a worker that hangs, and it tells nobody when it gives up, except in its log and by the health page showing no worker.
+
+* Feature: keeper requires Feature: reverseWorker
+* Feature: keeper helps Goal: lowOperatingEffort
 
 * Feature: reverseWorker requires
   * Feature: workerProtocol

@@ -55,7 +55,33 @@ the gateway may send at once, `--ctx` the most tokens in one request (vLLM refus
 The start takes minutes (loading the model). vLLM's own log, named in the worker's log, shows running
 and waiting requests and KV cache use every 10 s. `RESERVATION=<name>` uses a Slurm reservation.
 
+## Keep a worker running
+
+For a course: `worker/keeper.sh` sees to it that a next job always waits in the queue. It starts as soon
+as the present one ends or crashes, and only one runs at a time, so one GPU is enough.
+
+```
+worker/keeper.sh start --slots 8 --ctx 65536   # worker options, the same for all jobs
+worker/keeper.sh status                        # does it still run, the jobs, the latest log lines
+worker/keeper.sh stop                          # no more jobs; stop --jobs also cancels those there are
+```
+
+In `settings.conf` it needs `KEEPER_UNTIL=2027-03-21T00:00`, e.g. the end of the reservation, and all that
+`submit.sh` needs (`PARTITION`, `RESERVATION`, `ENGINE=vllm` ...): variables on the command line do not
+reach later runs. It looks at the queue every 10 minutes and schedules its next run with `at`, so nothing
+runs on the login node in between.
+
+- **Loading the model takes minutes at each change of job.** So jobs end at 04:30 (`KEEPER_HANDOVER`), at
+  most 72 hours after they start (`KEEPER_HOURS`, the partition's limit). After a crash the next job starts
+  at once and may then end in the daytime; the one after it ends at night again.
+- **Restart the worker**, e.g. after an upgrade: `worker/stop.sh`. The next job takes over.
+- **If every job crashes,** it submits four in a day and then at most one an hour. The log says so.
+- **If the login node is restarted,** runs scheduled with `at` normally go on when it is up again. If
+  `status` says that the keeper has not run, start it again, on any login node: only the latest start counts.
+
 ## Stop
+
+With the keeper on, `worker/stop.sh` is a restart: use `worker/keeper.sh stop --jobs`.
 
 ```
 worker/stop.sh                         # the last job, cleanly (the worker closes with 1000)

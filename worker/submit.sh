@@ -22,6 +22,8 @@
 # Environment variables with the same names override the file, e.g. for one run:
 #   PARTITION=gpua100i TIME=4:00:00 worker/submit.sh  (A100 40 GB for 4 hours, LUNARC COSMOS)
 #
+# DEPENDENCY=singleton (environment only; used by worker/keeper.sh): start when no other worker job runs.
+#
 # Two minutes before the time limit Slurm sends SIGTERM; the worker then closes its connection
 # normally (close code 1000) so the gateway stops sending it requests at once.
 # Output: ~/.local/state/modlypass/worker-<jobid>.log
@@ -78,6 +80,7 @@ elif [[ "$engine" != ollama ]]; then
 fi
 slurm_opts=()
 [[ -z "$reservation" ]] || slurm_opts+=("--reservation=$reservation")
+[[ -z "${DEPENDENCY:-}" ]] || slurm_opts+=("--dependency=$DEPENDENCY")
 
 command -v projinfo >/dev/null && projinfo || true
 sinfo -p "gpua40,gpua100,gpua100i,$partition" || true
