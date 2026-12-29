@@ -88,8 +88,9 @@ object Keys {
     if !hasActive(entries, kind, name) then Left(s"no active ${kind.label} key named '$name'")
     else Right(entries.map(e => if e.isActive && e.kind == kind && e.name == name then e.copy(revoked = Some(at)) else e))
 
-  def revokeAll(entries: List[Entry], kind: Kind, at: String): List[Entry] =
-    entries.map(e => if e.isActive && e.kind == kind then e.copy(revoked = Some(at)) else e)
+  /** Every active key that fits is revoked; the others are left as they are. */
+  def revokeWhere(entries: List[Entry], at: String)(fits: Entry => Boolean): List[Entry] =
+    entries.map(e => if e.isActive && fits(e) then e.copy(revoked = Some(at)) else e)
 
   /** A new key for a name that has one; the old key stops working. A name whose key is revoked is
     * refused, since that may have been done on purpose: it gets a key again only with `add`.
@@ -98,6 +99,9 @@ object Keys {
     revoke(entries, e.kind, e.name, e.created).flatMap(add(_, e))
 
   private val StudentId = "s([0-9]{1,6})".r
+
+  /** An API key made for a student, told by its id. Teachers and assistants have other names. */
+  def isStudent(e: Entry): Boolean = e.kind == Kind.Api && StudentId.matches(e.name)
 
   /** The next ids for students: s001, s002 and so on. A number is never used again, also when its
     * key is revoked, so an id in a list or in the usage log always means the same student.

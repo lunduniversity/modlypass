@@ -132,8 +132,8 @@ Steps are numbered in order, each with who does it. A step marked "not built" is
 * UseCase: endCourse has
   * Title: End course
   * Spec: 1. Admin: saves what is needed for the report, as sums per id without names (usage --since DATE).
-  * Spec: 2. Admin: sees how many keys would be revoked (api-key revoke-all), and then revokes them (api-key revoke-all --yes).
-  * Spec: 3. modlypass: marks all API keys as revoked, and keeps a copy of the store as it was. Worker keys and admin keys still work. From now on a student's request gets 401.
+  * Spec: 2. Admin: sees how many keys would be revoked (api-key revoke-students), and then revokes them (api-key revoke-students --yes).
+  * Spec: 3. modlypass: marks the keys of all students as revoked, and keeps a copy of the store as it was. The API keys of teachers and assistants, the worker keys and the admin keys still work. From now on a student's request gets 401.
   * Spec: 4. Admin: stops the worker's job at the HPC centre.
   * Spec: 5. Admin: deletes students.csv when it is no longer needed to answer who has used the service (Issue: courseEnd). After that nobody can tell which student an id was.
   * Spec: 6. Admin: deletes the usage log, which has the students' network addresses. Not built: today this is done by hand.
@@ -475,9 +475,10 @@ Open questions we investigate with measurements before anything is decided. We a
 
 * Issue: courseEnd has
   * Spec: What is missing for UseCase: endCourse, and what must be decided before the first course ends.
-  * Comment: To decide: how long the admin keeps the list of students and ids. The HPC centre's rules ask that use can be traced to a student (Goal: policyCompliance), which speaks for keeping it a while; privacy speaks for deleting it early.
+  * Comment: To decide by the teacher, who is responsible for the students' use towards the HPC centre: how long the list of students and ids is kept. To be able to answer for the use speaks for keeping it a while; privacy speaks for deleting it early.
   * Idea: revokeStudents has
-    * Spec: Revoke only the keys whose ids are student ids, so that the keys of teachers and assistants still work. Today revoke-all takes every API key.
+    * Spec: Revoke only the keys whose ids are student ids, so that the keys of teachers and assistants still work; revoke-all takes every API key.
+    * Comment: Built 2026-12-29 as api-key revoke-students.
   * Idea: logRetention has
     * Spec: A command, or a setting with a number of days, that removes old lines from the usage log, or only their network addresses.
     * Why: The log grows without limit, and an address is personal data also when the list of students is deleted.

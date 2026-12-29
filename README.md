@@ -255,7 +255,9 @@ typing error gets an answer that says so.
 and the hashes of the keys. Which student has which id is known only to the teacher, in a list
 that is kept outside the gateway and never in a repository. An id is never used again, and the
 store keeps the hashes of its revoked keys. To replace a lost or leaked key, use `rotate`: the
-student keeps the id, so the teacher's list of ids and the usage per id stay the same.
+student keeps the id, so the teacher's list of ids and the usage per id stay the same. When the
+course ends, `api-key revoke-students --yes` revokes the keys of all students, and teachers and
+assistants, whose keys have other names, keep theirs.
 
 **Using a key:** With the gateway behind a reverse proxy (`TRUSTED_PROXY` set to
 its address, the proxy sending `X-Forwarded-For` and `X-Forwarded-Proto`), a user sets
@@ -317,7 +319,7 @@ login, no password, no sudo), sandboxed: no access to `/home`, a read-only syste
 |---|---|
 | `deploy/setup-service.sh` | one-time, idempotent: JDK 25 package, user `srv`, state directory; copies `settings.conf`, the key store and the log from `~/.config/modlypass/` and `~/.local/state/modlypass/` |
 | `deploy/deploy.sh` | builds one jar, installs it to `/srv/modlypass` (root-owned), installs `modlypass.service`, restarts |
-| `deploy/keys.sh` | key admin against the service's store: `deploy/keys.sh api-key new NAME`, `list`, `rotate NAME`, `revoke NAME`, `revoke-all` (asks for `--yes`), `api-key new-students N` (CSV) |
+| `deploy/keys.sh` | key admin against the service's store: `deploy/keys.sh api-key new NAME`, `list`, `rotate NAME`, `revoke NAME`, `revoke-all` (asks for `--yes`), `api-key new-students N` (CSV), `api-key revoke-students` (asks for `--yes`) |
 
 The service uses `/var/lib/modlypass` as its home directory, so its files are
 `/var/lib/modlypass/.config/modlypass/{settings.conf,keys}` and

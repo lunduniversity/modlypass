@@ -44,15 +44,15 @@ class KeyStoreTest extends munit.FunSuite {
     val worker = create(f, Kind.Worker, "w").toOption.get
     val before = Files.readString(f)
 
-    assert(runAdmin(Admin.RevokeAll(Kind.Api, sure = false), f).toOption.get.head.startsWith("2 "))
+    assert(runAdmin(Admin.RevokeAll(Group.OfKind(Kind.Api), sure = false), f).toOption.get.head.startsWith("2 "))
     assertEquals(Files.readString(f), before, "without --yes nothing changes")
 
-    val done = revokeAll(f, Kind.Api).toOption.get
+    val done = revokeAll(f, Group.OfKind(Kind.Api)).toOption.get
     assertEquals(done.revoked, 2)
     for k <- students do assertEquals(check(f, Kind.Api, k), Right(None))
     assertEquals(check(f, Kind.Worker, worker).map(_.map(_.name)), Right(Some("w")))
     assertEquals(PosixFilePermissions.toString(Files.getPosixFilePermissions(done.copy)), "rw-------")
-    assert(revokeAll(f, Kind.Api).isLeft, "nothing left to revoke")
+    assert(revokeAll(f, Group.OfKind(Kind.Api)).isLeft, "nothing left to revoke")
 
     Files.move(done.copy, f, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
     for k <- students do assert(check(f, Kind.Api, k).toOption.flatten.isDefined)
@@ -78,9 +78,9 @@ class KeyStoreTest extends munit.FunSuite {
       Some(Right((admin = Admin.ListKeys(Kind.Worker), file = Path.of("/tmp/k")))))
     assertEquals(parseAdmin(Seq("api-key", "revoke", "s1")).flatMap(_.toOption).map(_.admin),
       Some(Admin.Revoke(Kind.Api, "s1")))
-    assertEquals(parseAdmin(Seq("api-key", "revoke-all")).flatMap(_.toOption).map(_.admin), Some(Admin.RevokeAll(Kind.Api, false)))
+    assertEquals(parseAdmin(Seq("api-key", "revoke-all")).flatMap(_.toOption).map(_.admin), Some(Admin.RevokeAll(Group.OfKind(Kind.Api), false)))
     assertEquals(parseAdmin(Seq("api-key", "revoke-all", "--yes", "--keys", "/tmp/k")),
-      Some(Right((admin = Admin.RevokeAll(Kind.Api, true), file = Path.of("/tmp/k")))))
+      Some(Right((admin = Admin.RevokeAll(Group.OfKind(Kind.Api), true), file = Path.of("/tmp/k")))))
     assert(parseAdmin(Seq("api-key", "revoke-all", "yes")).exists(_.isLeft))
     assert(parseAdmin(Seq("worker-key", "delete", "x")).exists(_.isLeft))
     assert(parseAdmin(Seq("worker-key")).exists(_.isLeft))
@@ -102,7 +102,7 @@ class KeyStoreTest extends munit.FunSuite {
       val f = Files.createTempDirectory("ks").resolve("keys")
       for i <- 1 to 25 do create(f, Kind.Api, s"s$i")
       val t = Concurrent.run { create(f, Kind.Worker, "w") }
-      revokeAll(f, Kind.Api); t.join()
+      revokeAll(f, Group.OfKind(Kind.Api)); t.join()
       val es = load(f).toOption.get
       if !es.exists(_.name == "w") then lost += 1
       if es.exists(e => e.isActive && e.kind == Kind.Api) then back += 1
@@ -148,5 +148,23 @@ class KeyStoreTest extends munit.FunSuite {
     assertEquals(admin("api-key", "rotate", "s001"), Some(Admin.Rotate(Kind.Api, "s001")))
     for bad <- List("0", "501", "x") do assertEquals(admin("api-key", "new-students", bad), None)
     assertEquals(admin("worker-key", "new-students", "2"), None)
+  }
+
+  test("revoke-students: the students' keys, and not those of teachers, workers or the admin") {
+    val f = tempStore()
+    val students = runAdmin(Admin.NewStudents(2), f).toOption.get.tail.map(_.drop("s001,".length))
+    val others = List((Kind.Api, "sofia"), (Kind.Api, "s1-ta"), (Kind.Worker, "s001"), (Kind.Admin, "s002"))
+      .map((kind, name) => (kind, create(f, kind, name).toOption.get))
+    val args = Seq("api-key", "revoke-students", "--keys", f.toString)
+    def run(args: Seq[String]) = parseAdmin(args).get.flatMap(c => runAdmin(c.admin, c.file))
+
+    assert(run(args).toOption.get.head.startsWith("2 student key(s)"))
+    for k <- students do assert(check(f, Kind.Api, k).toOption.flatten.isDefined, "without --yes nothing changes")
+
+    assert(run(args.patch(2, Seq("--yes"), 0)).toOption.get.head.startsWith("revoked 2 student key(s)"))
+    for k <- students do assertEquals(check(f, Kind.Api, k), Right(None))
+    for (kind, k) <- others do assert(check(f, kind, k).toOption.flatten.isDefined)
+    assert(run(args.patch(2, Seq("--yes"), 0)).isLeft, "nothing left to revoke")
+    assert(parseAdmin(Seq("worker-key", "revoke-students")).exists(_.isLeft))
   }
 }

@@ -131,19 +131,27 @@ object KeyStore {
     yield ()
   }
 
-  /** Revoke every key of this kind; keys of other kinds stay. The store as it was is first copied to
-    * a file beside it, so that a mistake can be undone. Returns how many, and the copy.
+  /** Which keys a command that revokes many is about, with words for the messages. */
+  enum Group(val label: String, val fits: Entry => Boolean) {
+    case OfKind(kind: Kind) extends Group(kind.label, _.kind == kind)
+    case Students extends Group("student", Keys.isStudent)
+  }
+
+  private def nbrOfActive(entries: List[Entry], group: Group): Int = entries.count(e => e.isActive && group.fits(e))
+
+  /** Revoke every key in the group; the others stay. The store as it was is first copied to a file
+    * beside it, so that a mistake can be undone. Returns how many, and the copy.
     */
-  def revokeAll(file: Path, kind: Kind): Either[String, (revoked: Int, copy: Path)] = exclusively(file) {
+  def revokeAll(file: Path, group: Group): Either[String, (revoked: Int, copy: Path)] = exclusively(file) {
     for
       entries <- load(file)
-      nbrOfActive = entries.count(e => e.isActive && e.kind == kind)
-      _ <- Either.cond(nbrOfActive > 0, (), s"no active ${kind.label} keys in $file")
+      n = nbrOfActive(entries, group)
+      _ <- Either.cond(n > 0, (), s"no active ${group.label} keys in $file")
       stamp = java.time.Instant.now().toString.filter(c => c.isLetterOrDigit)
       copy = file.resolveSibling(s"${file.getFileName}.before-revoke-all-$stamp")
       _ <- save(copy, entries)
-      _ <- save(file, Keys.revokeAll(entries, kind, now()))
-    yield (revoked = nbrOfActive, copy = copy)
+      _ <- save(file, Keys.revokeWhere(entries, now())(group.fits))
+    yield (revoked = n, copy = copy)
   }
 
   /** The entry a presented key belongs to, if it is a valid key of this kind. Reads the file
@@ -161,7 +169,7 @@ object KeyStore {
     case Rotate(kind: Kind, name: String)
     case ListKeys(kind: Kind)
     case Revoke(kind: Kind, name: String)
-    case RevokeAll(kind: Kind, sure: Boolean)
+    case RevokeAll(group: Group, sure: Boolean)
   }
 
   val adminUsage: String =
@@ -169,6 +177,7 @@ object KeyStore {
       |       api-key new NAME | api-key list | api-key revoke NAME [--keys FILE]   (one per student)
       |       admin-key new NAME | admin-key list | admin-key revoke NAME [--keys FILE]   (the admin page login)
       |       api-key new-students N   makes N keys with the next free ids (s001, s002, ...) and prints id,key as CSV
+      |       api-key revoke-students   as revoke-all, but only the keys with such ids: other names keep theirs
       |       any kind: rotate NAME makes a new key for NAME, and its old key stops working
       |       any kind: revoke-all shows how many keys it would revoke; revoke-all --yes revokes them,
       |       and leaves the other kinds and a copy of the old store
@@ -193,8 +202,10 @@ object KeyStore {
         case Seq("rotate", name) => Right(Admin.Rotate(kind, name))
         case Seq("list") => Right(Admin.ListKeys(kind))
         case Seq("revoke", name) => Right(Admin.Revoke(kind, name))
-        case Seq("revoke-all") => Right(Admin.RevokeAll(kind, sure = false))
-        case Seq("revoke-all", "--yes") => Right(Admin.RevokeAll(kind, sure = true))
+        case Seq("revoke-all") => Right(Admin.RevokeAll(Group.OfKind(kind), sure = false))
+        case Seq("revoke-all", "--yes") => Right(Admin.RevokeAll(Group.OfKind(kind), sure = true))
+        case Seq("revoke-students") if kind == Kind.Api => Right(Admin.RevokeAll(Group.Students, sure = false))
+        case Seq("revoke-students", "--yes") if kind == Kind.Api => Right(Admin.RevokeAll(Group.Students, sure = true))
         case _ => Left(adminUsage)
       admin.map(a => (admin = a, file = file))
     }
@@ -226,11 +237,11 @@ object KeyStore {
         }
       case Admin.Revoke(kind, name) =>
         revoke(file, kind, name).map(_ => List(s"revoked ${kind.label} key '$name'"))
-      case Admin.RevokeAll(kind, false) =>
+      case Admin.RevokeAll(group, false) =>
         load(file).map(es => List(
-          s"${es.count(e => e.isActive && e.kind == kind)} ${kind.label} key(s) in $file would be revoked; nothing is changed. To do it, add --yes"))
-      case Admin.RevokeAll(kind, true) =>
-        revokeAll(file, kind).map(r => List(
-          s"revoked ${r.revoked} ${kind.label} key(s); requests already running or queued finish",
+          s"${nbrOfActive(es, group)} ${group.label} key(s) in $file would be revoked; nothing is changed. To do it, add --yes"))
+      case Admin.RevokeAll(group, true) =>
+        revokeAll(file, group).map(r => List(
+          s"revoked ${r.revoked} ${group.label} key(s); requests already running or queued finish",
           s"the store as it was: ${r.copy} (move it back to undo)"))
 }
