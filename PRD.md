@@ -84,6 +84,87 @@ listed under it, which are specified further down. Dates are targets, not promis
 * Goal: lowOperatingEffort has
   * Spec: Day-to-day running needs little manual work from the teacher.
 
+## Use cases
+
+Steps are numbered in order, each with who does it. A step marked "not built" is a plan.
+
+* Actor: admin has
+  * Gist: The person who runs modlypass for a course; here the teacher.
+
+* Actor: studyRegistry has
+  * Gist: The university's registry of who takes a course (in Sweden Ladok). An external system with no connection to modlypass: only the admin uses it.
+
+* Actor: courseStudent has
+  * Gist: A student who takes part and gets a key.
+
+* Data: studentList has
+  * Spec: The admin's own file students.csv, with a student and an id on each row. Readable only by the admin, never in a repository or a synchronised folder, and never read by modlypass.
+
+* Data: keyList has
+  * Spec: The file keys.csv, with an id and a key on each row, as printed by modlypass. Readable only by the admin, and deleted when the keys are handed out.
+
+* Data: keyHashes has
+  * Spec: The key store of modlypass: ids and hashes of keys, active and revoked. No keys and no names.
+
+* UseCase: createStudentKeys has
+  * Title: Create student keys in bulk at course start
+  * Spec: 1. Admin: exports the list of students from the study registry, and keeps those who are to have a key.
+  * Spec: 2. Admin: asks modlypass for as many keys as there are students (api-key new-students 25) and saves the output as keys.csv.
+  * Spec: 3. modlypass: takes the next free ids, makes a key for each, stores the ids and the hashes, and prints id and key as CSV. The keys work at once.
+  * Spec: 4. Admin: adds the ids to the list of students, one per row, and saves it as students.csv.
+  * Spec: 5. Admin: hands each student their key (Issue: keyHandout).
+  * Spec: 6. Admin: deletes keys.csv.
+  * Example: A student who comes later: the same steps with new-students 1, and a new row in students.csv.
+  * Example: A student who leaves: the admin finds the id in students.csv and revokes it (api-key revoke s007). The id is not given to anyone else.
+  * Example: The next time the course is given: the same steps. The ids go on where they ended, for example from s026, since the key store is kept (UseCase: endCourse).
+  * Why: modlypass needs to know how many, not who. So no personal data from the registry passes through a program on a host that can be reached from the internet.
+
+* UseCase: rotateStudentKey has
+  * Title: Rotate one student key
+  * Spec: 1. Student: tells the admin that the key is lost, or that someone else may have seen it.
+  * Spec: 2. Admin: makes sure that it is the right student, and finds the id in students.csv.
+  * Spec: 3. Admin: asks modlypass for a new key for the id (api-key rotate s007).
+  * Spec: 4. modlypass: makes a new key, marks the old one as revoked, and prints the new key once. The old key stops working at once; a request that is already running or queued finishes.
+  * Spec: 5. Admin: gives the student the new key. No file has to be changed: the id is the same, and so is the usage per id.
+  * Example: A key that is found in public: the admin rotates it at once, and contacts the student afterwards.
+  * Example: An id whose key is revoked: rotate refuses, since that may have been done on purpose. The admin gives it a key again with api-key new s007.
+
+* UseCase: endCourse has
+  * Title: End course
+  * Spec: 1. Admin: saves what is needed for the report, as sums per id without names (usage --since DATE).
+  * Spec: 2. Admin: sees how many keys would be revoked (api-key revoke-all), and then revokes them (api-key revoke-all --yes).
+  * Spec: 3. modlypass: marks all API keys as revoked, and keeps a copy of the store as it was. Worker keys and admin keys still work. From now on a student's request gets 401.
+  * Spec: 4. Admin: stops the worker's job at the HPC centre.
+  * Spec: 5. Admin: deletes students.csv when it is no longer needed to answer who has used the service (Issue: courseEnd). After that nobody can tell which student an id was.
+  * Spec: 6. Admin: deletes the usage log, which has the students' network addresses. Not built: today this is done by hand.
+  * Spec: 7. Admin: keeps the key store, also if the gateway is moved to another host, so that no id is used again the next time.
+  * Why: Keys that nobody looks after are a risk, and personal data is not to be kept longer than it is needed.
+
+* Actor: admin interactsWith
+  * Actor: studyRegistry
+  * Actor: courseStudent
+  * Product: modlypass
+
+* UseCase: createStudentKeys requires
+  * Feature: adminKeyCommand
+  * Data: studentList
+  * Data: keyList
+  * Data: keyHashes
+* UseCase: rotateStudentKey requires
+  * Feature: adminKeyCommand
+  * Data: studentList
+  * Data: keyHashes
+* UseCase: endCourse requires
+  * Feature: adminKeyCommand
+  * Feature: perKeyUsage
+  * Data: studentList
+  * Data: keyHashes
+* UseCase: createStudentKeys precedes UseCase: rotateStudentKey
+* UseCase: rotateStudentKey precedes UseCase: endCourse
+* UseCase: createStudentKeys helps Goal: privacy
+* UseCase: rotateStudentKey helps Goal: lowOperatingEffort
+* UseCase: endCourse helps Goal: privacy
+
 ## Design decisions
 
 * Comment: Convention for decisions that compare options against our goals: QOC (Questions, Options, Criteria; MacLean et al., Design Space Analysis, 1991). The Design is the question, each option is a Variant sub-entity, the Goals are the criteria, and Variant helps or hurts Goal relations are the assessments. Candidates: Ollama or vLLM, and backend adapters if the worker supports both. serverLib below predates the convention and keeps its pros and cons as text.
@@ -377,9 +458,9 @@ Open questions we investigate with measurements before anything is decided. We a
 
 * Issue: keyHandout has
   * Comment: Decided and built 2026-12-29: ids for students are numbers that only grow, s001, s002 and so on (the command new-students), and are never used again. The gateway knows an id and the hashes of all its keys, of which at most one is active. The teacher alone knows which student has which id, in a list outside the gateway. The command rotate gives an id a new key and revokes the old one. Of the ideas below, keyBatch is built, but as CSV and without printing, and shorterStudentKeys is built, with the check done by the gateway. Not built: printed slips.
-  * Spec: Investigate how API keys reach the students. Current plan: printed slips handed to each student in a lecture, keys named by slip number (s01, s02, ...) rather than by student; any list of who got which slip is kept by the teacher on paper only, never in a repo or a file, and deleted after the course. Extra slips for students who miss the lecture; keys never handed out are revoked.
+  * Spec: Investigate how API keys reach the students. The steps are in UseCase: createStudentKeys. Current plan for step 5: printed slips handed to each student in a lecture, with id and key.
   * Why: No digital copy of a key in mail or a learning platform, and the usage log names only slip numbers.
-  * Comment: A paper list of names and slip numbers is still personal data under GDPR (a structured manual filing system), so keep it minimal, inform the students, and delete it after the course.
+  * Comment: A list of names and ids, also on paper, is personal data under GDPR (a structured manual filing system), so keep it minimal, inform the students, and delete it after the course.
   * Idea: groupedKeyInput has
     * Spec: Print the key in groups of 4 to 5 characters in a font where 0/O and l/1 are easy to tell apart; the client setup removes spaces, and may show the input while typing from a slip.
     * Why: A 47-character key typed blind from paper gives typos that only show as a 401.
@@ -390,6 +471,18 @@ Open questions we investigate with measurements before anything is decided. We a
     * Why: About a third of today's 43 characters to type, with no mixed case and no look-alike characters. 80 bits is enough even if the stored hashes leak (offline guessing at billions per second would take far longer than the course), and online guessing is stopped by Feature: failBan. Keys live only for the course and are revoked afterwards. With the check character, typos never reach the gateway, so they do not count towards Feature: failBan when many students behind one address type their slips at once.
 
 * Issue: keyHandout relatesTo Feature: apiKeys
+* Issue: keyHandout relatesTo UseCase: createStudentKeys
+
+* Issue: courseEnd has
+  * Spec: What is missing for UseCase: endCourse, and what must be decided before the first course ends.
+  * Comment: To decide: how long the admin keeps the list of students and ids. The HPC centre's rules ask that use can be traced to a student (Goal: policyCompliance), which speaks for keeping it a while; privacy speaks for deleting it early.
+  * Idea: revokeStudents has
+    * Spec: Revoke only the keys whose ids are student ids, so that the keys of teachers and assistants still work. Today revoke-all takes every API key.
+  * Idea: logRetention has
+    * Spec: A command, or a setting with a number of days, that removes old lines from the usage log, or only their network addresses.
+    * Why: The log grows without limit, and an address is personal data also when the list of students is deleted.
+
+* Issue: courseEnd relatesTo UseCase: endCourse
 
 * Feature: failBan has
   * Spec: The gateway counts failed key checks (401) per client address. After too many in a short time (for example 10 in 10 minutes) the address is banned for a while (for example 1 hour, doubling for repeat offenders), answered with 429 without checking any key. Bans and their end times are logged; the admin page lists them and an admin can lift one. The rule is a pure function with unit tests, like the other access rules.
@@ -903,6 +996,7 @@ Open questions we investigate with measurements before anything is decided. We a
 
 * Feature: studentMessages has
   * Spec: From a course list (CSV with name and e-mail) the admin command writes one message per student with the key and a ready-to-paste opencode.json.
+  * Comment: Not as planned (2026-12-29): modlypass is not to read names or e-mail addresses (UseCase: createStudentKeys). If messages are wanted, a program of its own on the admin's computer can put the two files together.
 
 * Feature: multiBackend has
   * Spec: Requests are spread over several model servers, e.g. a second GPU during scheduled labs.
