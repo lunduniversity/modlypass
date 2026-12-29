@@ -22,6 +22,7 @@ final class WorkerHub(limits: WorkerHub.Limits = WorkerHub.Limits(), log: String
   private var inFlight = Map.empty[KeyName, Int] // only keys with at least one
   private var lastTurn = Map.empty[KeyName, Long] // at most one entry per key in the key store
   private var turns = 0L
+  private var used = Map.empty[KeyName, Cost.Used] // as lastTurn
 
   private val tickets = Concurrent.Counter()
   private val workerNumbers = Concurrent.Counter()
@@ -55,7 +56,20 @@ final class WorkerHub(limits: WorkerHub.Limits = WorkerHub.Limits(), log: String
 
   /** The worker for this waiting request, if one is free and it is the request's turn. */
   private def turnFor(me: Waiting): Option[WorkerId] =
-    Routing.chooseWorker(loads).filter(_ => Routing.nextInLine(queue, inFlight, lastTurn, limits.maxPerKey).contains(me))
+    Routing.chooseWorker(loads).filter { _ =>
+      val time = seconds
+      val usedNow = used.map((key, u) => key -> u.now(time, halfLife))
+      Routing.nextInLine(queue, inFlight, lastTurn, limits.maxPerKey, usedNow).contains(me)
+    }
+
+  private def seconds: Double = System.nanoTime() / 1e9
+  private val halfLife: Double = limits.usageHalfLife.toMillis / 1000.0
+
+  /** Count what a request cost against its key. Call it before `release`, so that it counts when the
+    * free slot is given to the next one. */
+  def charge(key: KeyName, cost: Double): Unit = locked {
+    used += key -> used.getOrElse(key, Cost.Nothing).plus(cost, seconds, halfLife)
+  }
 
   /** The gateway is stopping: close every worker connection with 1001 (PROTOCOL.md, sequence 5). */
   def shutdown(): Unit =
@@ -245,6 +259,9 @@ object WorkerHub {
     maxPerKey: Int = 2, // in flight; a coding agent asks for a session title beside its first answer
     maxSlotsPerWorker: Int = Routing.MaxSlots, // lower to give a worker fewer requests than it offers
     maxWait: FiniteDuration = 5.minutes,
+    // How fast it is forgotten what a key has used. Longer than this did not make the sharing fairer in
+    // FairQueueSim, but made a key that had worked alone wait longer when the others came.
+    usageHalfLife: FiniteDuration = 1.minute,
     helloWithin: FiniteDuration = 10.seconds,
     pingEvery: FiniteDuration = 20.seconds,
     pongTimeout: FiniteDuration = 60.seconds,

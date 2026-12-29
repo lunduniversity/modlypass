@@ -62,8 +62,11 @@ These are the decisions so far. They will be refined in `PRD.md`.
 
 ### Fair sharing
 
-- **At most two requests in flight per student** (configurable), with a fair queue that serves active
-  students in turn. This alone prevents most hogging.
+- **At most two requests in flight per student** (configurable), with a fair queue: when
+  several wait, the next free slot goes to the one with the fewest requests running, and then to the
+  one that has used the least in the last few minutes. Use is counted in tokens with weights, where
+  a reply token counts 12 times a new prompt token, and one that is already in the model server's
+  cache almost nothing. Free capacity is never held back.
 - **Budgets in GPU-seconds**: how long each request held a slot on the GPU. This is the real cost.
   Tokens are a poor measure with coding agents, which resend the whole conversation and file
   contents on every turn.

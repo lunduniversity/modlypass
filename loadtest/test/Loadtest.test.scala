@@ -123,7 +123,7 @@ class LoadtestTest extends munit.FunSuite {
     finally m.stop()
   }
   test("share: each client's answers, refusals and part of the tokens") {
-    val clients = List(Share.Client("a", "k", 3), Share.Client("b", "k", 1))
+    val clients = List(Share.Client("a", "k", 3, 200), Share.Client("b", "k", 1, 200))
     val r = Record("share", "a", 0, 200, 1000, 2000, 10, 30, "done")
     val rows = Share.report(clients, List(r, r, r.copy(status = 503, end = "no-done"), r.copy(session = "b", firstMs = 4000))).linesIterator.toList
     assertEquals(rows(2), "| a | 3 | 2 | 1 | 1.0 | 1.0 | 60 | 67% |")

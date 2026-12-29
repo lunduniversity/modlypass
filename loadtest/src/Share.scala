@@ -7,13 +7,13 @@ import java.net.http.{HttpClient, HttpRequest, HttpResponse}
   * requests at once and some ordinary ones with one each, all asking again as soon as they get an
   * answer. Plain requests without a coding agent, so many clients cost little. */
 object Share {
-  /** One key's use of the model: requests at the same time, and its name in the table. */
-  case class Client(name: String, key: String, atOnce: Int)
+  /** One key's use of the model: its name in the table, requests at the same time, and the most tokens in a reply. */
+  case class Client(name: String, key: String, atOnce: Int, maxTokens: Int)
 
   /** One client asks again and again until the time is up; only whole replies and refusals count. */
-  private def ask(http: HttpClient, gateway: String, model: String, c: Client, until: Long, promptTokens: Int, maxTokens: Int): List[Record] =
+  private def ask(http: HttpClient, gateway: String, model: String, c: Client, until: Long, promptTokens: Int): List[Record] =
     def body = ujson.Obj("model" -> model, "stream" -> true, "stream_options" -> ujson.Obj("include_usage" -> true),
-      "max_tokens" -> maxTokens, "chat_template_kwargs" -> ujson.Obj("enable_thinking" -> false),
+      "max_tokens" -> c.maxTokens, "chat_template_kwargs" -> ujson.Obj("enable_thinking" -> false),
       "messages" -> ujson.Arr(ujson.Obj("role" -> "user", "content" ->
         ("Explain in detail, method by method, what this code does.\n" + Main.filler(promptTokens, System.nanoTime()))))).render()
     // A new prompt each time, or a real server would reuse the last one from its prefix cache.
@@ -43,13 +43,13 @@ object Share {
       if status != 200 then Thread.sleep(1000) // as a coding agent waits before it tries again
     records.result()
 
-  def run(gateway: String, model: String, clients: List[Client], seconds: Double, promptTokens: Int, maxTokens: Int): List[Record] =
+  def run(gateway: String, model: String, clients: List[Client], seconds: Double, promptTokens: Int): List[Record] =
     val http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).connectTimeout(java.time.Duration.ofSeconds(10)).build()
     val until = System.nanoTime() + (seconds * 1e9).toLong
     val pool = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()
     try
       val all = for c <- clients; _ <- 1 to c.atOnce yield
-        pool.submit[List[Record]](() => ask(http, gateway, model, c, until, promptTokens, maxTokens))
+        pool.submit[List[Record]](() => ask(http, gateway, model, c, until, promptTokens))
       all.flatMap(_.get())
     finally pool.shutdown()
 
@@ -75,7 +75,8 @@ object Share {
       |  --greedy-clients N  how many of the clients, first by name, are greedy (default 1)
       |  --seconds N         default 30
       |  --prompt-tokens N   about how long each prompt is (default 500)
-      |  --max-tokens N      the most tokens in a reply, so that a turn costs about the same (default 200)""".stripMargin
+      |  --max-tokens N      the most tokens in a reply, so that a turn costs about the same (default 200)
+      |  --greedy-max-tokens N  the same for the greedy clients (default as the others)""".stripMargin
 
   def start(o: Map[String, String]): Either[String, Unit] =
     for
@@ -87,11 +88,12 @@ object Share {
       seconds <- o.getOrElse("seconds", "30").toDoubleOption.filter(_ > 0).toRight("--seconds must be a number above 0")
       prompt <- o.getOrElse("prompt-tokens", "500").toIntOption.filter(_ > 0).toRight("--prompt-tokens must be a whole number above 0")
       most <- o.getOrElse("max-tokens", "200").toIntOption.filter(_ > 0).toRight("--max-tokens must be a whole number above 0")
+      greedyMost <- o.getOrElse("greedy-max-tokens", most.toString).toIntOption.filter(_ > 0).toRight("--greedy-max-tokens must be a whole number above 0")
       files = os.list(dir).filter(os.isFile(_)).sortBy(_.last).toList
       _ <- Either.cond(files.size >= 2, (), s"$dir needs at least two key files")
       keys <- files.foldLeft[Either[String, List[(String, String)]]](Right(Nil))((acc, p) =>
         acc.flatMap(ks => Main.readKey(p).map(k => ks :+ (p.last -> k))))
     yield
-      val clients = keys.zipWithIndex.map { case ((name, key), i) => Client(name, key, if i < greedyClients then greedy else 1) }
-      println(report(clients, run(gateway, model, clients, seconds, prompt, most)))
+      val clients = keys.zipWithIndex.map { case ((name, key), i) => if i < greedyClients then Client(name, key, greedy, greedyMost) else Client(name, key, 1, most) }
+      println(report(clients, run(gateway, model, clients, seconds, prompt)))
 }

@@ -238,6 +238,16 @@ object Gateway {
       c <- CompletionTokens.findAllMatchIn(tail).toList.lastOption
     yield (promptTokens = p.group(1).toInt, completionTokens = c.group(1).toInt)
 
+  private val CachedTokens = """"cached_tokens"\s*:\s*(\d+)""".r
+
+  /** How much of the prompt was in the model server's prefix cache, if it says so (vLLM does with
+    * --enable-prompt-tokens-details). */
+  def cachedFromTail(tail: String): Option[Int] =
+    CachedTokens.findAllMatchIn(tail).toList.lastOption.flatMap(_.group(1).toIntOption)
+
+  /** Pieces of a streamed reply in this text: about one per token. */
+  def piecesIn(text: String): Int = "data: ".r.findAllIn(text).size
+
   /** The public info page. It names no hosts, nodes or users. */
   def infoPageHtml: String =
     s"""<!doctype html>
@@ -351,6 +361,7 @@ object Gateway {
     user: Option[String] = None,
     waitMs: Option[Long] = None,
     end: Option[String] = None,
+    cost: Double = 0, // see Cost
     quiet: Boolean = false // not logged: the admin page reloading itself
   )
 
@@ -545,7 +556,10 @@ object Gateway {
           case Left(WorkerHub.Refusal.ClientGone) =>
             withFacts(Outcome(status = 499, bytes = 0L, firstByteMs = -1L)) // 499: client closed, as nginx logs it
           case Right(slot) =>
-            try withFacts(viaWorker(ex, hub, slot, workerPath, requestBody, limits, t0)).copy(waitMs = Some(waitMs))
+            try
+              val outcome = viaWorker(ex, hub, slot, workerPath, requestBody, limits, t0)
+              if outcome.cost > 0 then hub.charge(slot.key, outcome.cost)
+              withFacts(outcome).copy(waitMs = Some(waitMs))
             finally hub.release(slot)
       case _ => respond(ex, 404, """{"error":"not found"}""")
 
@@ -561,7 +575,7 @@ object Gateway {
       case Left(msg) => respond(ex, 400, s"""{"error":${jsonString(msg)}}""")
       case Right(json) =>
         val (id, events) = hub.submit(slot, ex.method, path, json)
-        val clientLeft = Outcome(status = 499, bytes = 0L, firstByteMs = -1L)
+        val clientLeft = Outcome(status = 499, bytes = 0L, firstByteMs = -1L, cost = Cost.guess(requestBody.length, 0))
         try nextEvent(ex, events, limits.firstEventWithin) match
           case None if ex.clientGone =>
             hub.cancel(worker, id)
@@ -575,7 +589,11 @@ object Gateway {
             val out = ex.startStream(status, Seq("Content-Type" -> contentType, "Cache-Control" -> "no-cache"))
             val firstByteMs = (System.nanoTime() - t0) / 1000000
             val streamed = streamEvents(ex, events, out, limits.betweenEvents, () => hub.cancel(worker, id))
-            Outcome(status = status, bytes = streamed.total, firstByteMs = firstByteMs, usage = usageFromTail(streamed.tail), end = Some(streamed.end))
+            val usage = usageFromTail(streamed.tail)
+            val cost =
+              if ex.method != "POST" || status != 200 then 0.0
+              else usage.fold(Cost.guess(requestBody.length, streamed.pieces))(u => Cost.of(u.promptTokens, cachedFromTail(streamed.tail), u.completionTokens))
+            Outcome(status = status, bytes = streamed.total, firstByteMs = firstByteMs, usage = usage, end = Some(streamed.end), cost = cost)
           case Some(_) =>
             // Data or Done before Started breaks PROTOCOL.md rule 3.
             hub.cancel(worker, id)
@@ -598,14 +616,15 @@ object Gateway {
 
   /** Write Data events to the client until Done; stop early (and cancel) if the client is gone,
     * the worker fails or is lost, or nothing arrives in time. Keeps the end of the reply for
-    * the token counts, and how it ended: done, gone (the client left) or cut (anything else).
+    * the token counts, the number of pieces, and how it ended: done, gone (the client left) or cut (anything else).
     */
   private def streamEvents(ex: Exchange, events: Concurrent.Fifo[WorkerHub.Event], out: java.io.OutputStream,
-      within: FiniteDuration, cancel: () => Unit): (total: Long, tail: String, end: String) =
+      within: FiniteDuration, cancel: () => Unit): (total: Long, tail: String, pieces: Int, end: String) =
     import WorkerHub.Event
     // Local mutation: a read-and-write loop, as in pipe.
     var total = 0L
     var tail = ""
+    var pieces = 0
     var end = ""
     while end.isEmpty do
       nextEvent(ex, events, within) match
@@ -616,6 +635,7 @@ object Gateway {
             out.flush()
             total += bytes.length
             tail = (tail + text).takeRight(TailBytes)
+            pieces += piecesIn(text)
           catch case _: java.io.IOException =>
             cancel()
             end = "gone"
@@ -624,7 +644,7 @@ object Gateway {
         case None =>
           cancel()
           end = if ex.clientGone then "gone" else "cut"
-    (total = total, tail = tail, end = end)
+    (total = total, tail = tail, pieces = pieces, end = end)
 
   /** What a user sees in the coding agent when no worker is connected and nothing listens at the
     * fallback backend: a normal state, since the model runs as a batch job. */

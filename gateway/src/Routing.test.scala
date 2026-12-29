@@ -34,6 +34,12 @@ class RoutingTest extends munit.FunSuite {
     assertEquals(nextInLine(q, Map.empty, Map(a -> 2L, b -> 1L), 2), Some(Waiting(3, b)))
   }
 
+  test("nextInLine: with as many in flight, the key that has used the least; before its last turn") {
+    val q = List(Waiting(1, a), Waiting(2, b))
+    assertEquals(nextInLine(q, Map.empty, Map(a -> 1L, b -> 2L), 2, Map(a -> 500.0, b -> 20.0)), Some(Waiting(2, b)))
+    assertEquals(nextInLine(q, Map(b -> 1), Map.empty, 2, Map(a -> 500.0, b -> 20.0)), Some(Waiting(1, a)), "fewest in flight goes first")
+  }
+
   test("nextInLine: a key at its cap waits while others go; requests without a key have no cap") {
     assertEquals(nextInLine(List(Waiting(1, a)), Map(a -> 2), Map.empty, 2), None)
     assertEquals(nextInLine(List(Waiting(1, a), Waiting(2, b)), Map(a -> 2, b -> 1), Map.empty, 2), Some(Waiting(2, b)))

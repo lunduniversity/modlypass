@@ -358,12 +358,14 @@ Open questions we investigate with measurements before anything is decided. We a
 * Issue: fairMeasure has
   * Spec: Investigate what a student's use should be measured in when the model server works on many requests at once: turns, tokens, or GPU-seconds (Feature: gpuSecondBudgets).
   * Why: GPU-seconds were chosen for a model server that handles one request at a time, where holding the slot is the cost. With continuous batching (vLLM) a request takes longer when others run, so its time also measures the other students' load.
+  * Comment: For the queue, tokens with weights are used since 2026-12-29 (Feature: tokenFairQueue). Open for budgets.
   * Idea: weightedTokens has
     * Spec: Count tokens with weights: new prompt tokens, prompt tokens the server reuses from its prefix cache (cheap), and reply tokens (expensive).
     * Comment: Plain token counts are misleading with coding agents, which resend the whole conversation on every turn; the weight for reused tokens is meant to fix that. It needs the model server to report reused tokens; to check with vLLM.
   * Comment: Order: first turns between keys (Feature: fairQueue), then the measure, once the concurrency test on a real GPU has given numbers for the weights. The fake model server can then compare the measures without GPU time.
 
 * Issue: fairMeasure relatesTo Feature: gpuSecondBudgets
+* Issue: fairMeasure relatesTo Feature: tokenFairQueue
 * Issue: fairMeasure relatesTo Feature: fairQueue
 * Idea: weightedTokens helps Goal: fairSharing
 
@@ -588,6 +590,7 @@ Open questions we investigate with measurements before anything is decided. We a
   * Feature: adminKeyCommand
   * Feature: perKeyConcurrency
   * Feature: fairQueue
+  * Feature: tokenFairQueue
   * Feature: perKeyUsage
   * Feature: ollamaTuning
   * Feature: workerStatus
@@ -892,7 +895,18 @@ Open questions we investigate with measurements before anything is decided. We a
 * Feature: fairQueue has
   * Spec: Waiting requests are served in turn between keys, not first come first served. A free slot goes to the key with the fewest requests in flight, then to the one whose last turn was longest ago; within a key the oldest request goes first.
   * Why: Measured with the fake model server before the change (4 slots, one greedy key and four keys with one request at a time): with 12 requests at once the greedy key got 75% of the reply tokens and the others waited 6 s for their first token; with 30 it filled the queue and one of the others got no answer at all.
-  * Comment: Built 2026-12-26 as a pure rule, Routing.nextInLine, in safe mode. The same measurement after the change: about 20% of the tokens for each of the five keys, the ordinary keys' median wait for the first token 0.6 to 0.8 s, and as many tokens in total as before. A turn is one request, whatever its length, so a key with long prompts still gets more of the GPU (Issue: fairMeasure).
+  * Comment: Built 2026-12-26 as a pure rule, Routing.nextInLine, in safe mode. The same measurement after the change: about 20% of the tokens for each of the five keys, the ordinary keys' median wait for the first token 0.6 to 0.8 s, and as many tokens in total as before. A turn is one request, whatever its length, so a key with long prompts still got more of the GPU, until Feature: tokenFairQueue.
+
+* Feature: tokenFairQueue has
+  * Spec: Of the keys that wait with equally few requests in flight, the one that has used the least lately gets the free slot. What a request costs is counted in tokens with weights: a reply token 12, a new prompt token 1, a prompt token from the model server's prefix cache 0.1. What a key has used is half forgotten after each minute. If the reply has no token counts, for example since the student stopped it, the cost is guessed from the length of the request and the number of pieces in the reply.
+  * Why: With turns only (Feature: fairQueue) a key with long replies or long prompts gets more of the GPU than the others.
+  * Comment: Built 2026-12-29 as pure rules in safe mode (Cost, Routing.nextInLine). The weights come from a measurement with qwen4 on an A40: about 5900 new prompt tokens read per second, and about 490 reply tokens written per second. If the model server does not say how much was cached, 95% is assumed, as measured with OpenCode.
+  * Comment: Measured with the fake model server, the real gateway and worker, 4 slots, 60 s: one key with 6 requests at once and replies of 500 tokens, and seven keys with one request at once and replies of 100. The greedy key's share went from 28% to 13% of the reply tokens, as much as each of the others, and the total was the same (10,900 and 11,200).
+  * Comment: One minute was chosen by simulation (FairQueueSim): longer memory was no fairer, but a key that had worked alone then waited up to 14 minutes when the class came, against 2.5 minutes.
+  * Comment: Nothing is held back: a slot that nobody else waits for goes to whoever asks, up to MAX_PER_KEY. So when few are active, a greedy key can still get more than the others. To try with vLLM on a GPU: that the cached tokens are reported (--enable-prompt-tokens-details, which the worker now sets).
+
+* Feature: tokenFairQueue requires Feature: fairQueue
+* Feature: tokenFairQueue helps Goal: fairSharing
 
 * Feature: slotLimit has
   * Spec: A gateway setting (MAX_SLOTS) for the most requests one worker gets at once, also if the worker offers more.

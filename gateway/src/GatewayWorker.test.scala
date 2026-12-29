@@ -381,6 +381,30 @@ class GatewayWorkerTest extends munit.FunSuite {
     }
   }
 
+  test("a free slot goes to the key that has used the least, not the one whose turn was longest ago") {
+    withGateway() { (gw, _) =>
+      val w = connected(gw.port, slots = 1)
+      val List(long, cut, short) = List("long", "cut", "short").map(apiKey(gw.port, _))
+      def ask(key: String, text: String) = post(gw.port, s"""{"model":"m:1","messages":[{"role":"user","content":"$text"}]}""", key)
+      def waiting(n: Int) = assert(eventually(health(gw.port).contains(s""""waiting":$n""")))
+      def reply(tokens: Int) = List(s"""data: {"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":$tokens}}""", "data: [DONE]")
+      // One reply each: the first long, the second without token counts but in many pieces, the last short.
+      for (key, sse) <- List(long -> reply(1000), cut -> List.fill(100)("data: {}"), short -> reply(5)) do
+        val r = ask(key, "first")
+        w.answer(w.nextRequest().id, sse)
+        assertEquals(r.get().statusCode(), 200)
+      val busy = ask("none", "busy")
+      val first = w.nextRequest()
+      ask(long, "long"); waiting(1)
+      ask(cut, "cut"); waiting(2)
+      ask(short, "short"); waiting(3)
+      w.answer(first.id, sse)
+      val order = List.fill(3) { val r = w.nextRequest(); w.answer(r.id, sse); r.body("messages")(0)("content").str }
+      assertEquals(order, List("short", "cut", "long"))
+      busy.get()
+    }
+  }
+
   test("MAX_SLOTS gives a worker fewer requests than it offers") {
     withGateway(WorkerHub.Limits(maxSlotsPerWorker = 1)) { (gw, _) =>
       val w = connected(gw.port, slots = 4)

@@ -24,15 +24,17 @@ object Routing {
   /** A request waiting for a slot. Tickets grow, so a lower one has waited longer. */
   case class Waiting(ticket: Long, key: KeyName)
 
-  /** Who gets the next free slot (PRD: Features fairQueue and perKeyConcurrency). Of the keys that
-    * wait and have fewer than `maxPerKey` requests in flight: the one with the fewest in flight,
-    * then the one whose last turn was longest ago; within a key, the oldest request. So a key gets
-    * no more turns by sending more requests. Requests without a key share one turn and have no cap.
+  /** Who gets the next free slot (PRD: Features fairQueue, tokenFairQueue and perKeyConcurrency). Of
+    * the keys that wait and have fewer than `maxPerKey` requests in flight: the one with the fewest
+    * in flight, then the one that has used the least lately (Cost), then the one whose last turn was
+    * longest ago; within a key, the oldest request. So a key gets no more by sending more requests,
+    * nor by sending longer ones. Requests without a key count as one key and have no cap.
     */
-  def nextInLine(waiting: Seq[Waiting], inFlight: Map[KeyName, Int], lastTurn: Map[KeyName, Long], maxPerKey: Int): Option[Waiting] =
+  def nextInLine(waiting: Seq[Waiting], inFlight: Map[KeyName, Int], lastTurn: Map[KeyName, Long], maxPerKey: Int,
+      used: Map[KeyName, Double] = Map.empty): Option[Waiting] =
     waiting.groupBy(_.key).values.toList.map(_.minBy(_.ticket))
       .filter(w => w.key.isEmpty || inFlight.getOrElse(w.key, 0) < maxPerKey)
-      .minByOption(w => (inFlight.getOrElse(w.key, 0), lastTurn.getOrElse(w.key, 0L), w.ticket))
+      .minByOption(w => (inFlight.getOrElse(w.key, 0), used.getOrElse(w.key, 0.0), lastTurn.getOrElse(w.key, 0L), w.ticket))
 
   /** What a new request does when it arrives. */
   enum Admission {

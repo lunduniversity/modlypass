@@ -190,7 +190,8 @@ object Worker {
   def vllmCommand(s: Settings, sif: os.Path, modelDir: os.Path): Seq[String] =
     Seq("apptainer", "exec", "--nv", "--bind", s"${s.vllm.cacheDir}:/cache", "--bind", s"$modelDir:/model:ro", sif.toString,
       "vllm", "serve", "/model", "--served-model-name", s.model, "--host", "127.0.0.1", "--port", s.port.toString,
-      "--max-model-len", s.contextLength.toString, "--enable-prefix-caching", "--enable-auto-tool-choice")
+      "--max-model-len", s.contextLength.toString, "--enable-prefix-caching", "--enable-auto-tool-choice",
+      "--enable-prompt-tokens-details") // so that the gateway knows how much of a prompt was cached (Cost)
       ++ s.vllm.args
 
   /** Apptainer passes APPTAINERENV_X into the container as X. */

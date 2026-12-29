@@ -122,6 +122,9 @@ class GatewayTest extends munit.FunSuite {
       "data: {\"choices\":[],\"usage\":{\"prompt_tokens\": 8500, \"completion_tokens\": 120}}\n\ndata: [DONE]\n\n"
     assertEquals(usageFromTail(sse), Some((promptTokens = 8500, completionTokens = 120)))
     assertEquals(usageFromTail("data: {\"choices\":[]}\n\ndata: [DONE]\n\n"), None)
+    assertEquals(cachedFromTail(json), None)
+    assertEquals(cachedFromTail("""{"usage":{"prompt_tokens":12,"completion_tokens":3,"prompt_tokens_details":{"cached_tokens":8}}}"""), Some(8))
+    assertEquals(piecesIn("data: {\"choices\":[]}\n\ndata: [DONE]\n\n"), 2)
   }
 
   test("info page links the repository and health, and names no hosts") {
