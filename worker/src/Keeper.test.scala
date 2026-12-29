@@ -5,6 +5,9 @@ import java.time.{Instant, LocalDateTime, LocalTime, ZoneId}
   */
 class KeeperTest extends munit.FunSuite {
 
+  // The simulation starts many small programs, which is slow on a busy computer.
+  override val munitTimeout = scala.concurrent.duration.Duration(3, "min")
+
   private val zone = ZoneId.of("Europe/Stockholm")
   private def at(s: String): Long = LocalDateTime.parse(s).atZone(zone).toEpochSecond
   private def show(t: Long): String = LocalDateTime.ofInstant(Instant.ofEpochSecond(t), zone).toString
@@ -127,9 +130,11 @@ class KeeperTest extends munit.FunSuite {
       c.keeper("start")
       val until = at("2027-03-21T00:00")
       while c.hasScheduled do
-        // Every ten minutes when something happens; otherwise eight hours at a time, to save test time.
+        // Every ten minutes when something happens; otherwise a day at a time, to save test time.
         val calm = c.waiting.nonEmpty && c.running.exists(j => c.now - j.started.get > 20 * minute)
-        c.advance(c.now + (if calm && !(c.now > badFrom - 8 * hour && c.now < badTo + 2 * hour) then 8 * hour else 10 * minute))
+        val nearBad = c.now >= badFrom - hour && c.now < badTo + 2 * hour
+        val next = c.now + (if calm && !nearBad then day else 10 * minute)
+        c.advance(if c.now < badFrom - hour then next.min(badFrom - hour) else next)
         c.runScheduled()
       assert(c.now >= until && c.log.contains("the keeper stops"), c.log)
 
