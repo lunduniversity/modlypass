@@ -169,7 +169,7 @@ teacher's SSH tunnel) still works without a key; a key that is sent there is che
   token counts and the network address that the request came from.
 - **Never logged or stored:** prompts, code, file contents, replies.
 - Logs stay on the gateway host and are used only to run the service, share GPU time fairly and
-  report usage to the HPC centre.
+  report usage to the HPC centre. They are deleted three months after the course.
 
 ### Exposure
 
@@ -403,8 +403,10 @@ January 2027 and students get their keys at the first lecture).
 - [ ] **Iteration 3, several users:** API keys (done), admin command (done), a cap per key
       (done), fair queue (done), usage per key (done); worker status and an admin page (done); two
       OpenCode clients at once.
-- [ ] **Course pilot:** GPU-second budgets, `GET /me`, student messages, offline message, several
-      workers with sticky routing, getting-started page.
+- [ ] **Course pilot:** keys on paper, settings from the gateway, a worker that is kept running, offline
+      message, getting-started page.
+- [ ] **After the pilot, if needed:** GPU-second budgets, `GET /me`, several workers with sticky
+      routing, actions on the admin page.
 - [ ] Pilot report after the course: GPU-hours per student, peak load, queue waits, feedback.
 
 ## License

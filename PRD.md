@@ -31,7 +31,7 @@ listed under it, which are specified further down. Dates are targets, not promis
   * Comment: Target: from 14 December 2026 to 8 January 2027 (Christmas holidays in between), including at least one test with about ten people at once.
 
 * Release: stableVersion has
-  * Gist: Version 1.0.0, ready for the students of the course: tested under load, with budgets, student messages and a getting-started page.
+  * Gist: Version 1.0.0, ready for the students of the course: tested under load, with a fair queue, keys on paper and a getting-started page.
   * Comment: Target: 11 January 2027. The course starts on Monday 18 January 2027; students get their keys on paper at the first lecture at 15:00 that day, before the project kickoff later that week.
   * Issue: contrib has
     * Spec: Before students see the repository: a CONTRIBUTING.md telling students how to report problems and contribute (issues, pull requests, how to build and test with build.scala), a code of conduct, and a CONTRIBUTORS.md listing who has contributed.
@@ -135,8 +135,8 @@ Steps are numbered in order, each with who does it. A step marked "not built" is
   * Spec: 2. Admin: sees how many keys would be revoked (api-key revoke-students), and then revokes them (api-key revoke-students --yes).
   * Spec: 3. modlypass: marks the keys of all students as revoked, and keeps a copy of the store as it was. The API keys of teachers and assistants, the worker keys and the admin keys still work. From now on a student's request gets 401.
   * Spec: 4. Admin: stops the worker's job at the HPC centre.
-  * Spec: 5. Admin: deletes students.csv when it is no longer needed to answer who has used the service (Issue: courseEnd). After that nobody can tell which student an id was.
-  * Spec: 6. Admin: deletes the usage log, which has the students' network addresses. Not built: today this is done by hand.
+  * Spec: 5. Admin: deletes students.csv three months after the course (Issue: courseEnd). After that nobody can tell which student an id was.
+  * Spec: 6. Admin: deletes the usage log at the same time, since it has the students' network addresses. Not built: today this is done by hand.
   * Spec: 7. Admin: keeps the key store, also if the gateway is moved to another host, so that no id is used again the next time.
   * Why: Keys that nobody looks after are a risk, and personal data is not to be kept longer than it is needed.
 
@@ -490,7 +490,7 @@ Open questions we investigate with measurements before anything is decided. The 
 
 * Issue: courseEnd has
   * Spec: What is missing for UseCase: endCourse, and what must be decided before the first course ends.
-  * Comment: To decide by the teacher, who is responsible for the students' use towards the HPC centre: how long the list of students and ids is kept. To be able to answer for the use speaks for keeping it a while; privacy speaks for deleting it early.
+  * Comment: Decided 2026-12-29 by the teacher, who is responsible for the students' use towards the HPC centre: the list of students and ids, and the usage log, are kept for three months after the course and then deleted. To be able to answer for the use speaks for keeping it a while; privacy speaks for deleting it early.
   * Idea: revokeStudents has
     * Spec: Revoke only the keys whose ids are student ids, so that the keys of teachers and assistants still work; revoke-all takes every API key.
     * Comment: Built 2026-12-29 as api-key revoke-students.
@@ -620,23 +620,24 @@ Open questions we investigate with measurements before anything is decided. The 
 
 * Release: coursePilot has
   * Gist: Ready for about 25 students in study period 3 (January to March 2027).
-  * Feature: gpuSecondBudgets
-  * Feature: keyTiers
-  * Feature: meEndpoint
   * Feature: offlineMessage
-  * Feature: studentMessages
-  * Feature: multiBackend
-  * Feature: stickyRouting
   * Feature: gettingStartedPage
   * Feature: keySlips
   * Feature: clientSettings
   * Feature: agentSkills
   * Feature: vllmTrial
-  * Feature: adminActions
   * Feature: keeper
 
 * Release: later has
   * Gist: Ideas kept for after the pilot, not scheduled.
+  * Comment: Decided 2026-12-29: the pilot does without budgets, key tiers, GET /me, messages to students and several workers, and keys are revoked in a terminal (Feature: adminKeyCommand), not on the admin page.
+  * Feature: gpuSecondBudgets
+  * Feature: keyTiers
+  * Feature: meEndpoint
+  * Feature: studentMessages
+  * Feature: multiBackend
+  * Feature: stickyRouting
+  * Feature: adminActions
   * Feature: moreClientApis
   * Feature: decisionModels
 
